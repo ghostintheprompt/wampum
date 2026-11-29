@@ -3,14 +3,14 @@ import XCTest
 @testable import WorkbenchCore
 
 /// Opt-in end-to-end live test of the whole `runWirelessCapture` orchestration against a
-/// real UTM guest and an authorized network. Nothing here is committed about any specific
-/// network — the authorized BSSID/channel come from the environment:
+/// real UTM guest and an operator-owned RF lab. Nothing here is committed about any specific
+/// network — the lab BSSID/channel come from the environment:
 ///
 ///   WAMPUM_WIFI_LIVE=1 WAMPUM_WIFI_BSSID=AA:BB:CC:DD:EE:FF WAMPUM_WIFI_CHANNEL=6 \
 ///   WAMPUM_WIFI_ESSID=MyNet WAMPUM_UTM_VM=Kali \
 ///   swift test --filter WirelessCaptureLiveTests
 ///
-/// Only run this against a network you are authorized to capture.
+/// Only run this against an operator-owned RF lab.
 final class WirelessCaptureLiveTests: XCTestCase {
     @MainActor func testFullCaptureOrchestrationPinsEvidenceLive() async throws {
         let env = ProcessInfo.processInfo.environment
@@ -32,7 +32,7 @@ final class WirelessCaptureLiveTests: XCTestCase {
         model.session.researchCase = try .init(contract: contract)
 
         model.wirelessVM = env["WAMPUM_UTM_VM"] ?? "Kali"
-        model.wirelessAuthorization = "Opt-in live test against an operator-authorized network."
+        model.wirelessAuthorization = "Opt-in live test against an operator-owned RF lab."
         model.captureDuration = Int(env["WAMPUM_WIFI_DURATION"] ?? "15") ?? 15
 
         model.runWirelessCapture()
@@ -48,6 +48,7 @@ final class WirelessCaptureLiveTests: XCTestCase {
         // A capture must have been pinned as host evidence.
         let evidence = model.session.researchCase!.ledger.evidence
         XCTAssertTrue(evidence.contains { $0.kind == .hostReceipt && $0.id.hasPrefix("wifi-") }, "no wireless hostReceipt pinned")
+        XCTAssertTrue(evidence.contains { $0.kind == .sourceReport && $0.id.hasPrefix("wifi-manifest-") }, "no guest manifest pinned")
         XCTAssertTrue(model.toolReceipts.contains { $0.tool == "wireless" && $0.outcome == .succeeded })
 
         // And that pinned pcap can back a Finding once the operator approves the claim.

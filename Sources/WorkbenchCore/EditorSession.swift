@@ -27,6 +27,12 @@ public extension Session {
         saved.editorTabs = editorDocuments
         return saved
     }
+    var persistableSession: Session {
+        var saved = persistableEditorSession
+        saved.sweepIdentities = nil
+        saved.sweepURL = nil
+        return saved
+    }
     func selectingEditor(_ document: EditorDocument) -> Session {
         var target = persistableEditorSession
         target.file = document.path; target.draft = document.draft; target.original = document.original

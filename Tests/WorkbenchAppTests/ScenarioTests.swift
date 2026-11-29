@@ -24,6 +24,96 @@ final class ScenarioTests:XCTestCase {
         restarted.switchScenario("BB1S1");XCTAssertEqual(restarted.session.draft,"A unsaved draft");XCTAssertEqual(restarted.session.prompt,"A pending prompt");XCTAssertEqual(restarted.session.lab?.markers,"A_ONLY");XCTAssertEqual(restarted.session.messages.count,1);XCTAssertEqual(restarted.session.scope,"A scope")
         restarted.switchScenario(nil);XCTAssertEqual(restarted.session.notes,"general notes");XCTAssertEqual(restarted.session.draft,"general unsaved draft");XCTAssertNil(restarted.session.lab);XCTAssertNil(restarted.error)
     }
+    @MainActor func testLegacyScenarioCredentialsMigrateToKeychainAndRestore() throws {
+        let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let account=KeychainCredentialStore.account(stateDirectory:m.store.directory,profile:"scenario:BB1S1")
+        let keychain=KeychainCredentialStore()
+        defer{try? keychain.delete(account:account)}
+
+        var legacy=Session()
+        legacy.lab=LabMemory(id:"BB1S1",title:"BB1S1",mode:"black_box")
+        legacy.sweepIdentities="owner | 1001 | Authorization: Bearer fixture-secret"
+        legacy.sweepURL="https://api.example.test/users/{id}?token=fixture-query-secret"
+        let path=m.store.directory.appendingPathComponent("scenarios/BB1S1.json")
+        try JSONEncoder().encode(legacy).write(to:path)
+
+        m.switchScenario("BB1S1")
+        XCTAssertNil(m.error)
+        XCTAssertEqual(m.session.sweepIdentities,legacy.sweepIdentities)
+        XCTAssertEqual(m.session.sweepURL,legacy.sweepURL)
+        let saved=try String(contentsOf:path,encoding:.utf8)
+        XCTAssertFalse(saved.contains("fixture-secret"))
+        XCTAssertFalse(saved.contains("fixture-query-secret"))
+        let stored=try XCTUnwrap(keychain.read(account:account))
+        XCTAssertEqual(try JSONDecoder().decode(SweepCredentialSecrets.self,from:stored),SweepCredentialSecrets(identities:legacy.sweepIdentities,urlTemplate:legacy.sweepURL))
+
+        m.switchScenario("WB2S5")
+        XCTAssertNil(m.session.sweepIdentities)
+        m.switchScenario("BB1S1")
+        XCTAssertEqual(m.session.sweepIdentities,legacy.sweepIdentities)
+        XCTAssertEqual(m.session.sweepURL,legacy.sweepURL)
+
+        let restarted=WorkbenchModel(stateDirectory:m.store.directory)
+        XCTAssertEqual(restarted.session.sweepIdentities,legacy.sweepIdentities)
+        XCTAssertEqual(restarted.session.sweepURL,legacy.sweepURL)
+    }
+    @MainActor func testCheckpointOmitsSweepCredentials() throws {
+        let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let account=KeychainCredentialStore.account(stateDirectory:m.store.directory,profile:"general")
+        let keychain=KeychainCredentialStore()
+        defer{try? keychain.delete(account:account)}
+
+        m.session.sweepIdentities="owner | 1001 | Authorization: Bearer checkpoint-secret"
+        m.session.sweepURL="https://api.example.test/{id}?token=checkpoint-query-secret"
+        try m.checkpointSession()
+        let directory=m.store.directory.appendingPathComponent("checkpoints")
+        let checkpoint=try XCTUnwrap(FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil).first)
+        let json=try String(contentsOf:checkpoint,encoding:.utf8)
+        XCTAssertFalse(json.contains("checkpoint-secret"))
+        XCTAssertFalse(json.contains("checkpoint-query-secret"))
+        XCTAssertNotNil(try keychain.read(account:account))
+    }
+    @MainActor func testLegacySessionCredentialsMigrateAtStartup() throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let state=root.appendingPathComponent("state")
+        let store=try SessionStore(directory:state)
+        let account=KeychainCredentialStore.account(stateDirectory:state,profile:"general")
+        let keychain=KeychainCredentialStore()
+        defer{try? keychain.delete(account:account)}
+
+        var legacy=Session()
+        legacy.sweepIdentities="owner | 1001 | Authorization: Bearer startup-secret"
+        legacy.sweepURL="https://api.example.test/{id}?token=startup-query-secret"
+        try JSONEncoder().encode(legacy).write(to:state.appendingPathComponent("session.json"))
+
+        let model=WorkbenchModel(stateDirectory:state)
+        XCTAssertEqual(model.session.sweepIdentities,legacy.sweepIdentities)
+        XCTAssertEqual(model.session.sweepURL,legacy.sweepURL)
+        let saved=try String(contentsOf:state.appendingPathComponent("session.json"),encoding:.utf8)
+        XCTAssertFalse(saved.contains("startup-secret"))
+        XCTAssertFalse(saved.contains("startup-query-secret"))
+        XCTAssertNotNil(try keychain.read(account:account))
+    }
+    @MainActor func testKeychainWriteFailurePreservesLegacySession() throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let state=root.appendingPathComponent("state")
+        let file=state.appendingPathComponent("session.json")
+        _=try SessionStore(directory:state)
+        var legacy=Session()
+        legacy.sweepIdentities=String(repeating:"x",count:70_000)
+        let original=try JSONEncoder().encode(legacy)
+        try original.write(to:file)
+
+        let model=WorkbenchModel(stateDirectory:state)
+        XCTAssertTrue(model.error?.contains("macOS Keychain") == true)
+        XCTAssertEqual(model.session.sweepIdentities,legacy.sweepIdentities)
+        model.persist()
+        XCTAssertEqual(try Data(contentsOf:file),original)
+    }
     @MainActor func testActiveMemoryIncludedWithoutOtherScenario() throws {
         let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
         m.switchScenario("BB1S1");m.session.lab?.markers="ONLY_A_MARKER";m.switchScenario("WB2S5");m.session.lab?.markers="ONLY_B_MARKER"

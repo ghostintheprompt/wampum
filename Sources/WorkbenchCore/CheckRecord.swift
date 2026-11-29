@@ -5,12 +5,15 @@ public struct CheckRecord: Codable {
     public let id: UUID
     public let project: String
     public let command: String
+    public var taskName: String?
+    public var taskSource: String?
+    public var networkDecision: String?
     public let started: Date
     public var state: State
     public var exitCode: Int32?
     public var logName: String { "run-\(id.uuidString).log" }
-    public init(project: String, command: String) {
-        id=UUID();self.project=project;self.command=command;started=Date();state = .running
+    public init(project: String, command: String, taskName: String? = nil, taskSource: String? = nil, networkDecision: String? = nil) {
+        id=UUID();self.project=project;self.command=command;self.taskName=taskName;self.taskSource=taskSource;self.networkDecision=networkDecision;started=Date();state = .running
     }
 }
 public struct CheckRecordStore {

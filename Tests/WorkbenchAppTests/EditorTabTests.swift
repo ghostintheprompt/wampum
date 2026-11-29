@@ -23,6 +23,18 @@ final class EditorTabTests: XCTestCase {
         XCTAssertFalse(restored.dirty);XCTAssertTrue(restored.editorDocuments.first{$0.path=="b.txt"}!.dirty)
         restored.openFile("b.txt");XCTAssertEqual(restored.session.draft,"draft B");XCTAssertNil(restored.error)
     }
+    @MainActor func testProjectSearchReturnsLineAndNavigatesToMatch() throws {
+        let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        try Data("header\nRun safe scan\nfooter\n".utf8).write(to:root.appendingPathComponent("main.py"))
+        m.searchProjectContents("SAFE SCAN")
+        let match=try XCTUnwrap(m.projectSearchResults.first)
+        XCTAssertEqual(match.path,"main.py")
+        XCTAssertEqual(match.line,2)
+        m.openProjectSearchResult(match)
+        XCTAssertEqual(m.session.file,"main.py")
+        XCTAssertEqual(m.editorJumpLine,2)
+        XCTAssertEqual(m.editorJumpSequence,1)
+    }
     @MainActor func testExternalEditBlocksSaveAndCloseWithoutLosingEitherVersion() throws {
         let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
         m.openFile("a.txt");m.session.draft="my draft";m.openFile("b.txt")

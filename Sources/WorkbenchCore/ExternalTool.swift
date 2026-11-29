@@ -40,7 +40,8 @@ public enum ToolScopeGate {
 }
 
 public struct ToolReceipt: Codable, Identifiable, Sendable {
-    public enum Outcome: String, Codable, Sendable { case planned, succeeded, failed }
+    public enum Outcome: String, Codable, Sendable { case planned, succeeded, failed, unknown }
+    public enum OperatorDecision: String, Codable, Sendable { case operatorInitiated, exactActionApproved, reportImported }
     public let id: UUID
     public let at: Date
     public let tool: String          // "docker", "burp", …
@@ -49,16 +50,43 @@ public struct ToolReceipt: Codable, Identifiable, Sendable {
     public let argumentSHA256: String
     public var outcome: Outcome
     public var detail: String
+    /// Hash of raw output bytes or a canonical manifest of pinned evidence, as described in `detail`.
     public var resultSHA256: String?
+    public var exitCode: Int32?
+    public var toolVersion: String?
+    public var operatorDecision: OperatorDecision?
     /// The engagement (case id) this receipt belongs to, stamped when recorded. Legacy receipts
     /// written before per-engagement binding decode as nil ("unscoped") and stay visible as such;
     /// the operator view scopes receipts to the active engagement so client data does not mix.
     public var engagement: String?
-    public init(tool: String, action: String, targets: [String], argument: String, outcome: Outcome = .planned, detail: String = "") {
+    public var caseContractSHA256: String?
+    public init(tool: String, action: String, targets: [String], argument: String, outcome: Outcome = .planned, detail: String = "", operatorDecision: OperatorDecision? = nil, toolVersion: String? = nil) {
         id = UUID(); at = Date(); self.tool = tool; self.action = action; self.targets = targets
         argumentSHA256 = ToolReceipt.hash(argument); self.outcome = outcome; self.detail = detail
+        self.operatorDecision = operatorDecision; self.toolVersion = toolVersion
     }
-    public static func hash(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
+    public static func hash(_ text: String) -> String { hash(Data(text.utf8)) }
+    public static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+
+    public static func evidenceManifestSHA256(_ evidence: [ResearchEvidence.Evidence]) throws -> String {
+        guard !evidence.isEmpty, Set(evidence.map(\.id)).count == evidence.count else {
+            throw WorkbenchError.invalid("An evidence manifest needs unique pinned evidence.")
+        }
+        struct Entry: Encodable {
+            let id: String
+            let caseID: String
+            let contractHash: String
+            let kind: ResearchEvidence.Kind
+            let sha256: String
+            let bytes: Int64
+        }
+        let entries = evidence.map {
+            Entry(id: $0.id, caseID: $0.caseID, contractHash: $0.contractHash, kind: $0.kind, sha256: $0.sha256, bytes: $0.bytes)
+        }.sorted { $0.id < $1.id }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return hash(try encoder.encode(entries))
+    }
 }
 
 /// Durable, bounded local store of tool receipts, and the bridge that turns one into

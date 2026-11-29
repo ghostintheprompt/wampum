@@ -40,6 +40,25 @@ final class ReconRunAppTests: XCTestCase {
         XCTAssertFalse(model.running)
     }
 
+    @MainActor func testReconApprovalIsInvalidatedWhenCaseScopeChanges() throws {
+        let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
+        guard ReconControl.detect(.nmap) != nil else {
+            throw XCTSkip("nmap not installed; plan construction needs a real executable.")
+        }
+        model.prepareReconRun(tool: .nmap, target: "host.client.test", extraArgs: ["-sV"])
+        XCTAssertTrue(model.showReconConfirmation)
+
+        let changedContract = ResearchCaseContract(id: "recon-eng", objective: "Authorized client test", roles: ["operator"],
+                                                   allowedActions: ["scan"], requiredUnits: ["report"],
+                                                   rubricSHA256: String(repeating: "a", count: 64), authorizedScope: ["*.other.test"])
+        model.session.researchCase = try .init(contract: changedContract)
+        model.allowReconRun()
+
+        XCTAssertFalse(model.running)
+        XCTAssertNil(model.pendingReconPlan)
+        XCTAssertTrue(model.toolStatus.contains("Nothing was run"))
+    }
+
     @MainActor func testNmapImportPinsServicesAsSourceReportLeads() async throws {
         let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
         let xml = """
@@ -67,6 +86,10 @@ final class ReconRunAppTests: XCTestCase {
         let leads = evidence.filter { $0.kind == .sourceReport }
         XCTAssertEqual(leads.count, 2)
         XCTAssertTrue(evidence.allSatisfy { $0.kind == .sourceReport }, "nmap services must import as leads, never hostReceipts")
+        XCTAssertEqual(model.rankedReconLeadCount, 2)
+        XCTAssertEqual(model.rankedReconLeads.map(\.rank), [1, 2])
+        XCTAssertTrue(model.rankedReconLeads.allSatisfy { $0.rankLabel == "OPEN SERVICE" })
+        XCTAssertTrue(model.rankedReconLeads.allSatisfy { ranked in leads.contains { $0.id == ranked.id } })
 
         // A claim citing only an nmap lead cannot promote to a Finding.
         var state = model.session.researchCase!
@@ -76,5 +99,30 @@ final class ReconRunAppTests: XCTestCase {
         try state.ledger.recordOperatorReview(.init(factID: "nmap-lead", contentHash: ResearchEvidence.hash(claim), evidenceIDs: [leads[0].id], state: .approved, reviewer: "operator"))
         XCTAssertFalse(try FindingVerification.verify(factID: "nmap-lead", ledger: state.ledger, caseID: state.contract.id, contractHash: hash).isFinding,
                        "a scanner lead alone must not satisfy the finding gate")
+    }
+
+    @MainActor func testFfufImportDisplaysStrongLeadsBeforeCatchAlls() async throws {
+        let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
+        let results = (0..<5).map { index in
+            #"{"url":"https://host.client.test/\#(index)","status":200,"length":1000,"input":{"FUZZ":"\#(index)"}}"#
+        }
+        let json = #"{"results":[\#(results.joined(separator: ",")),{"url":"https://user:secret@host.client.test/admin?token=hidden","status":403,"length":80,"input":{"FUZZ":"admin"}}]}"#
+        let file = root.appendingPathComponent("ffuf.json")
+        try Data(json.utf8).write(to: file)
+
+        model.importFfufResults(resultsPath: file.path)
+        let deadline = Date().addingTimeInterval(20)
+        while !model.toolStatus.contains("Imported") && model.error == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertNil(model.error, model.error ?? "")
+        XCTAssertEqual(model.rankedReconLeadCount, 6)
+        XCTAssertEqual(model.rankedReconLeads.first?.rankLabel, "STRONG")
+        XCTAssertEqual(model.rankedReconLeads.last?.rankLabel, "WEAK")
+        XCTAssertEqual(model.session.researchCase?.ledger.evidence.count, 6)
+        XCTAssertTrue(model.session.researchCase?.ledger.evidence.allSatisfy { $0.kind == .sourceReport } == true)
+        let receipt = model.toolReceipts.first { $0.tool == "ffuf" }
+        XCTAssertFalse(receipt?.detail.contains("secret") ?? true)
+        XCTAssertFalse(receipt?.detail.contains("token=hidden") ?? true)
     }
 }

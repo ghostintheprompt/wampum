@@ -30,16 +30,20 @@ public struct OllamaClient {
         guard NetworkGuard.isLoopback(base) else { throw WorkbenchError.invalid("This build connects only to local Ollama.") }
         self.base = base;self.guardrail=guardrail
     }
+    static func localSessionConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.connectionProxyDictionary = [:]
+        configuration.proxyConfigurations = []
+        return configuration
+    }
     func request(_ path: String, body: [String:Any]? = nil, timeout: TimeInterval = 20) async throws -> Data {
         try Task.checkCancellation()
         var request = URLRequest(url: base.appendingPathComponent(path))
         try await guardrail.authorize(request.url!,component:"Ollama",operation:path)
         request.timeoutInterval = timeout
         if let body = body { request.httpMethod = "POST"; request.httpBody = try JSONSerialization.data(withJSONObject: body); request.setValue("application/json", forHTTPHeaderField:"Content-Type") }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.connectionProxyDictionary = [:]
-        configuration.proxyConfigurations = []
+        let configuration = Self.localSessionConfiguration()
         let session = URLSession(configuration: configuration, delegate: NoRedirects(guardrail), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let data: Data
@@ -99,7 +103,7 @@ extension OllamaClient {
         if let schemaJSON {body["format"]=try JSONSerialization.jsonObject(with:schemaJSON)}
         let url=base.appendingPathComponent("api/chat");try await guardrail.authorize(url,component:"Ollama",operation:"api/chat streaming")
         var request=URLRequest(url:url);request.httpMethod="POST";request.httpBody=try JSONSerialization.data(withJSONObject:body);request.setValue("application/json",forHTTPHeaderField:"Content-Type");request.timeoutInterval=timeout
-        let configuration=URLSessionConfiguration.ephemeral;configuration.httpShouldSetCookies=false;configuration.connectionProxyDictionary=[:];configuration.proxyConfigurations=[]
+        let configuration=Self.localSessionConfiguration()
         let session=URLSession(configuration:configuration,delegate:NoRedirects(guardrail),delegateQueue:nil);defer{session.invalidateAndCancel()}
         return try await withTaskCancellationHandler(operation:{
             do {

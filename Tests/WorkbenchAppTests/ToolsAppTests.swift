@@ -49,6 +49,28 @@ final class ToolsAppTests: XCTestCase {
         XCTAssertNil(model.pendingDockerPlan)
     }
 
+    @MainActor func testDockerApprovalIsInvalidatedWhenCaseScopeChanges() throws {
+        let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
+        guard DockerControl.detect() != nil else {
+            throw XCTSkip("Docker CLI not installed; plan construction needs a real executable.")
+        }
+        model.prepareDockerRun(subcommand: "run", arguments: ["scanner:latest"], targets: ["https://app.client.test/"])
+        XCTAssertTrue(model.showDockerConfirmation)
+        let changedContract = ResearchCaseContract(id: "engagement", objective: "Changed scope", roles: ["operator"],
+                                                   allowedActions: ["scan"], requiredUnits: ["report"],
+                                                   rubricSHA256: String(repeating: "a", count: 64),
+                                                   authorizedScope: ["other.client.test"])
+        model.session.researchCase = try .init(contract: changedContract)
+
+        model.allowDockerRun()
+
+        XCTAssertFalse(model.running)
+        XCTAssertFalse(model.showDockerConfirmation)
+        XCTAssertNil(model.pendingDockerPlan)
+        XCTAssertTrue(model.error?.contains("changed after Docker review") == true, model.error ?? "")
+        XCTAssertTrue(model.toolReceipts.isEmpty)
+    }
+
     @MainActor func testToolReceiptPinsIntoLedgerAsHostEvidence() throws {
         let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
         let receipt = ToolReceipt(tool: "burp", action: "scan", targets: ["app.client.test"], argument: "{\"urls\":[\"https://app.client.test/\"]}", outcome: .succeeded, detail: "Scan task 7 accepted.")

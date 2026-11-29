@@ -36,7 +36,7 @@ srv.server_close()
             allowedActions: ["test"], requiredUnits: ["report"], rubricSHA256: String(repeating: "a", count: 64), authorizedScope: ["127.0.0.1"])
         model.session.researchCase = try .init(contract: contract)
 
-        let tmpl = "http://127.0.0.1:\(port)/obj/{id}"
+        let tmpl = "http://127.0.0.1:\(port)/obj/{id}?token=fixture-query-secret"
         let identities = [
             BolaIdentity(label: "owner-0001", ownedObjectIDs: ["0001"], headers: ["Authorization": "Bearer OWNER1"]),
             BolaIdentity(label: "attacker", ownedObjectIDs: [], headers: ["Authorization": "Bearer ATTACKER"]),
@@ -57,6 +57,10 @@ srv.server_close()
         // All 4 responses pinned as host receipts; one bola receipt stamped with the engagement.
         let pinned = model.session.researchCase!.ledger.evidence.filter { $0.kind == .hostReceipt && $0.id.hasPrefix("bola-") }
         XCTAssertEqual(pinned.count, 4)
-        XCTAssertTrue(model.toolReceipts.contains { $0.tool == "bola" && $0.engagement == "bola-eng" })
+        let receipt=try XCTUnwrap(model.toolReceipts.first { $0.tool == "bola" && $0.engagement == "bola-eng" })
+        XCTAssertEqual(receipt.resultSHA256, try ToolReceipt.evidenceManifestSHA256(pinned))
+        XCTAssertFalse(receipt.argument.contains("fixture-query-secret"))
+        XCTAssertFalse(receipt.detail.contains("fixture-query-secret"))
+        XCTAssertFalse(receipt.argument.contains("/obj/"))
     }
 }

@@ -16,6 +16,17 @@ private final class BurpNoRedirects: NSObject, URLSessionTaskDelegate {
 /// include list) is the documented v0.1 shape and should be confirmed against the installed
 /// Burp before a live engagement — a passing loopback fixture test is not a live Burp run.
 public actor BurpClient {
+    public struct ScanFailure: LocalizedError {
+        public let receipt: ToolReceipt
+        private let message: String
+        public var errorDescription: String? { message }
+
+        fileprivate init(receipt: ToolReceipt, message: String) {
+            self.receipt = receipt
+            self.message = message
+        }
+    }
+
     public let base: URL
     private let apiKey: String?
     private let guardrail: NetworkGuard
@@ -53,7 +64,7 @@ public actor BurpClient {
         var hosts: [String] = []
         for raw in urls {
             guard let url = URL(string: raw), let host = url.host, !host.isEmpty, (url.scheme == "http" || url.scheme == "https") else {
-                throw WorkbenchError.invalid("Scan target must be an HTTP(S) URL with a host: \(raw)")
+                throw WorkbenchError.invalid("Scan target must be an HTTP(S) URL with a host; URL details omitted.")
             }
             _ = try scope.authorize(url)
             hosts.append(host)
@@ -68,26 +79,46 @@ public actor BurpClient {
         request.httpBody = payload
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 20
-        try await guardrail.authorize(request.url!, component: "Burp REST", operation: "start scan (\(hosts.count) host(s))")
-
-        var receipt = ToolReceipt(tool: "burp", action: "scan", targets: hosts, argument: String(decoding: payload, as: UTF8.self))
-        let session = session(); defer { session.invalidateAndCancel() }
+        var receipt = ToolReceipt(tool: "burp", action: "scan", targets: hosts, argument: "\(urls.count) target URL(s); paths and queries omitted")
         do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { throw WorkbenchError.invalid("No HTTP response from Burp.") }
+            try await guardrail.authorize(request.url!, component: "Burp REST", operation: "start scan (\(hosts.count) host(s))")
+        } catch {
+            receipt.outcome = .failed
+            receipt.detail = "Network guard refused the scan request."
+            throw ScanFailure(receipt: receipt, message: "Burp scan blocked by the network guard.")
+        }
+        let session = session(); defer { session.invalidateAndCancel() }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            receipt.outcome = .unknown
+            receipt.detail = "The request ended before a response; the Burp task outcome is unknown."
+            throw ScanFailure(receipt: receipt, message: "Burp scan transport failed; the remote task outcome is unknown.")
+        }
+        do {
+            guard let http = response as? HTTPURLResponse else {
+                receipt.outcome = .unknown
+                receipt.detail = "Burp returned no HTTP status; the task outcome is unknown."
+                throw ScanFailure(receipt: receipt, message: receipt.detail)
+            }
             guard (200..<300).contains(http.statusCode) else {
-                receipt.outcome = .failed; receipt.detail = "Burp returned HTTP \(http.statusCode)."
-                throw WorkbenchError.invalid(receipt.detail)
+                receipt.outcome = .failed
+                receipt.detail = "Burp returned HTTP \(http.statusCode)."
+                throw ScanFailure(receipt: receipt, message: receipt.detail)
             }
             let task = (http.value(forHTTPHeaderField: "Location") ?? "").split(separator: "/").last.map(String.init) ?? ""
             receipt.outcome = .succeeded
             receipt.detail = task.isEmpty ? "Scan accepted (HTTP \(http.statusCode))." : "Scan task \(task) accepted."
             receipt.resultSHA256 = ToolReceipt.hash(String(decoding: data, as: UTF8.self))
             return receipt
-        } catch let error as WorkbenchError {
+        } catch let error as ScanFailure {
             throw error
         } catch {
-            throw WorkbenchError.invalid("Burp scan request failed: \(error.localizedDescription)")
+            receipt.outcome = .unknown
+            receipt.detail = "Burp response could not be interpreted; the task outcome is unknown."
+            throw ScanFailure(receipt: receipt, message: receipt.detail)
         }
     }
 
@@ -133,7 +164,13 @@ public actor BurpClient {
         request.timeoutInterval = 20
         try await guardrail.authorize(request.url!, component: "Burp REST", operation: "scan status \(taskID)")
         let session = session(); defer { session.invalidateAndCancel() }
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw WorkbenchError.invalid("Burp status request failed; transport details and the API-key path were omitted.")
+        }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw WorkbenchError.invalid("Burp status request failed (HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)).")
         }

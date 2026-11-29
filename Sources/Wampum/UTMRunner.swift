@@ -17,30 +17,8 @@ struct UTMRunner {
     /// Run utmctl with the given args. Optional stdin data (for `file push`). Returns stdout.
     @discardableResult
     func run(_ args: [String], stdin: Data? = nil, timeout: TimeInterval = 40) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = self.utmctl
-                process.arguments = args
-                let outPipe = Pipe(); let errPipe = Pipe(); let inPipe = Pipe()
-                process.standardOutput = outPipe; process.standardError = errPipe
-                if stdin != nil { process.standardInput = inPipe }
-                do { try process.run() } catch { continuation.resume(throwing: RunError.failed("utmctl failed to launch: \(error.localizedDescription)")); return }
-                if let stdin { try? inPipe.fileHandleForWriting.write(contentsOf: stdin); try? inPipe.fileHandleForWriting.close() }
-                // Bound the wait; utmctl exec can hang on a slow guest command.
-                let deadline = DispatchTime.now() + timeout
-                let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
-                DispatchQueue.global().asyncAfter(deadline: deadline, execute: watchdog)
-                let out = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let err = errPipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit(); watchdog.cancel()
-                if process.terminationStatus != 0 {
-                    let msg = String(decoding: err, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    continuation.resume(throwing: RunError.failed(msg.isEmpty ? "utmctl exited \(process.terminationStatus)" : msg)); return
-                }
-                continuation.resume(returning: out)
-            }
-        }
+        do { return try await BoundedProcess.run(utmctl, args, stdin: stdin, timeout: timeout) }
+        catch { throw RunError.failed(error.localizedDescription) }
     }
 
     /// Run a bash command in the guest via `exec --cmd /bin/bash -lc "..."`. For fast commands.
@@ -55,28 +33,39 @@ struct UTMRunner {
     }
 
     func start() async throws { _ = try await run(try UTMControl.argv(vm: vm, .start)) }
-    /// utmctl's first AppleEvent to UTM can time out (OSStatus -1712); retry a few times.
-    func startResilient(retries: Int = 3) async throws {
-        var last: Error?
-        for _ in 0..<max(1, retries) { do { try await start(); return } catch { last = error; try? await Task.sleep(nanoseconds: 3_000_000_000) } }
-        if let last { throw last }
+    /// Retry only the transient AppleEvent timeout seen when UTM is first contacted.
+    @MainActor
+    func startResilient(retries: Int = 3, onRetry: (Int, String) -> Void = { _, _ in }) async throws {
+        let attempts = min(max(1, retries), 3)
+        for attempt in 1...attempts {
+            do {
+                try await start()
+                return
+            } catch {
+                let message = error.localizedDescription
+                let normalized = message.lowercased()
+                let transient = normalized.contains("-1712") || normalized.contains("timed out") || normalized.contains("timeout")
+                guard transient, attempt < attempts else {
+                    throw RunError.failed("utmctl start failed on attempt \(attempt)/\(attempts): \(message)")
+                }
+                onRetry(attempt, message)
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+        }
     }
     func usbConnect(_ device: String) async throws { _ = try await run(["usb", "connect", "--hide", vm, device]) }
     func push(_ data: Data, to guestPath: String) async throws { _ = try await run(try UTMControl.argv(vm: vm, .filePush(guestPath: guestPath)), stdin: data) }
     func pull(_ guestPath: String) async throws -> Data { try await run(try UTMControl.argv(vm: vm, .filePull(guestPath: guestPath)), timeout: 60) }
 
-    /// Wait until the guest agent answers (bounded). Returns true when ready.
-    func waitForAgent(maxSeconds: Int = 180) async -> Bool {
-        let tries = max(1, maxSeconds / 5)
-        for _ in 0..<tries {
-            if let out = try? await guestBash("echo WAMPUM_READY", timeout: 8), out.contains("WAMPUM_READY") { return true }
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
+    /// Wait until the guest agent answers and report how many probes were needed.
+    func waitForAgent(maxSeconds: Int = 180) async throws -> Int {
+        try await GuestReadiness.wait(maxSeconds: maxSeconds, channel: "UTM guest agent") { timeout in
+            try await self.guestBash("echo WAMPUM_READY", timeout: timeout)
         }
-        return false
     }
 }
 
 extension UTMRunner: GuestTransport {
-    func waitForReady(maxSeconds: Int) async -> Bool { await waitForAgent(maxSeconds: maxSeconds) }
+    func waitForReady(maxSeconds: Int) async throws -> Int { try await waitForAgent(maxSeconds: maxSeconds) }
     func exec(_ script: String, timeout: TimeInterval) async throws -> String { try await guestBash(script, timeout: timeout) }
 }

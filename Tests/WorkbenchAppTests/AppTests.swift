@@ -151,10 +151,14 @@ s=http.server.HTTPServer(('127.0.0.1',0),H);s.timeout=10;print(s.server_port,flu
         m.models=[try JSONDecoder().decode(LocalModel.self,from:Data("{\"name\":\"fixture-qwen\"}".utf8))];m.session.model="fixture-qwen";m.session.prompt="Review the supplied project facts.";m.openFile("facts.md");m.openFile("release.md")
         m.session.messages=[ChatMessage(role:"user",content:"old question"),ChatMessage(role:"assistant",content:"Old unsupported claim")]
         XCTAssertTrue(m.includeEditor);XCTAssertFalse(m.includeOpenFiles);m.send();XCTAssertTrue(m.showRequestReview)
+        XCTAssertEqual(m.requestContextReport?.includedFiles.map(\.path),["release.md"])
+        XCTAssertTrue(m.requestContextReport?.omittedFiles.first(where:{$0.path=="facts.md"})?.reason.contains("Include all open editor tabs is off") == true)
         XCTAssertTrue(m.requestPreview.contains("UNTRUSTED EDITOR [release.md]"));XCTAssertTrue(m.requestPreview.contains("Verified project limitation: no deployment has been confirmed."));XCTAssertFalse(m.requestPreview.contains("Verified project fact: board mode is Ocean."));XCTAssertTrue(m.requestPreview.contains("Old unsupported claim"));XCTAssertFalse(m.requestPreview.contains("EVIDENCE REVIEW MODE"));XCTAssertFalse(m.requestPreview.contains(root.path))
-        m.cancelRequestReview();m.includeOpenFiles=true;m.send();XCTAssertTrue(m.requestPreview.contains("Verified project limitation: no deployment has been confirmed."));XCTAssertTrue(m.requestPreview.contains("Verified project fact: board mode is Ocean."));XCTAssertTrue(m.requestPreview.contains("Old unsupported claim"))
+        m.cancelRequestReview();m.includeOpenFiles=true;m.send();XCTAssertTrue(m.requestPreview.contains("Verified project limitation: no deployment has been confirmed."));XCTAssertTrue(m.requestPreview.contains("Verified project fact: board mode is Ocean."));XCTAssertTrue(m.requestPreview.contains("Old unsupported claim"));XCTAssertEqual(Set(m.requestContextReport?.includedFiles.map(\.path) ?? []),Set(["facts.md","release.md"]))
         m.cancelRequestReview();m.includeOpenFiles=true;m.evidenceReviewMode=true;m.send();XCTAssertTrue(m.requestPreview.contains("EVIDENCE REVIEW MODE"));XCTAssertFalse(m.requestPreview.contains("Old unsupported claim"));XCTAssertTrue(m.requestPreview.contains("Prior conversation is excluded"));XCTAssertTrue(m.requestPreview.contains("facts.md"));XCTAssertTrue(m.requestPreview.contains("release.md"))
         m.cancelRequestReview();m.includeEditor=false;m.send();XCTAssertFalse(m.requestPreview.contains("Verified project fact: board mode is Ocean."));XCTAssertFalse(m.requestPreview.contains("Verified project limitation: no deployment has been confirmed."));XCTAssertTrue(m.requestPreview.contains("Old unsupported claim"))
+        XCTAssertTrue(m.requestContextReport?.includedFiles.isEmpty == true)
+        XCTAssertEqual(m.requestContextReport?.omittedFiles.count,2)
     }
     @MainActor func testOpenFilesContextHasExplicit128KLimit() throws {
         let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
@@ -188,6 +192,10 @@ s=http.server.HTTPServer(('127.0.0.1',0),H);s.timeout=10;print(s.server_port,flu
         m.session.model="fixture-qwen";m.send()
         XCTAssertTrue(m.showRequestReview);XCTAssertTrue(m.requestPreview.contains("UNTRUSTED EDITOR [BUILD.md]"));XCTAssertTrue(m.requestPreview.contains("UNTRUSTED EDITOR [main.py]"))
         XCTAssertFalse(m.requestPreview.contains("LOCK CONTENT"));XCTAssertFalse(m.requestPreview.contains("VENDORED CONTENT"));XCTAssertFalse(m.requestPreview.contains("EVIDENCE REVIEW MODE"))
+        XCTAssertEqual(m.requestContextReport?.includedFiles.map(\.path),["BUILD.md","main.py"])
+        XCTAssertTrue(m.requestContextReport?.omittedFiles.contains(where:{$0.path=="package-lock.json" && $0.reason.contains("lockfile")}) == true)
+        XCTAssertTrue(m.requestContextReport?.omittedFiles.contains(where:{$0.path=="vendor/library.js" && $0.reason.contains("Generated/vendor")}) == true)
+        XCTAssertEqual(m.requestContextReport?.buildSourceByteLimit,84_000)
         XCTAssertTrue(m.status.contains("Review & Send"))
     }
     @MainActor func testBuildFromMarkdownPrioritizesApplicationAndBuildFilesWithinContext() throws {
@@ -208,6 +216,11 @@ s=http.server.HTTPServer(('127.0.0.1',0),H);s.timeout=10;print(s.server_port,flu
         XCTAssertTrue(m.requestPreview.contains("UNTRUSTED EDITOR [scripts/build-site.js]"))
         XCTAssertFalse(m.requestPreview.contains("UNTRUSTED EDITOR [src/large.js]"))
         XCTAssertTrue(m.requestPreview.contains("SOURCE PATHS NOT ATTACHED"))
+        let report=try XCTUnwrap(m.requestContextReport)
+        XCTAssertTrue(report.includedFiles.first(where:{$0.path=="main.html"})?.reason.contains("entrypoint") == true)
+        XCTAssertTrue(report.includedFiles.first(where:{$0.path=="package.json"})?.reason.contains("manifest") == true)
+        XCTAssertTrue(report.omittedFiles.first(where:{$0.path=="src/large.js"})?.reason.contains("84,000-byte") == true)
+        XCTAssertLessThanOrEqual(report.editorBytes,84_000)
     }
     @MainActor func testProxyReviewFreezesWithoutSending()throws{
         let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}

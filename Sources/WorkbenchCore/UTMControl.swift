@@ -57,6 +57,7 @@ public enum UTMControl {
         let engagement_id: String
         let `operator`: String
         let authorization: String
+        let adapter_vid_pid: String
         let duration_seconds: Int
         let targets: [Target]
     }
@@ -64,14 +65,18 @@ public enum UTMControl {
     /// Build the scope.json bytes the guest capture script consumes. Every selected target is
     /// re-authorized against the wireless scope here; an out-of-scope selection fails closed.
     public static func guestScopeData(engagementID: String, operator op: String, authorization: String,
-                                      durationSeconds: Int, scope: WirelessScope, select bssids: [String]) throws -> Data {
+                                      durationSeconds: Int, scope: WirelessScope, select bssids: [String],
+                                      adapterID: String = "0BDA:8812") throws -> Data {
         guard !engagementID.isEmpty else { throw WorkbenchError.invalid("Engagement id is required.") }
         guard !authorization.isEmpty else { throw WorkbenchError.invalid("Authorization basis is required (the RoE / ownership record).") }
         guard durationSeconds >= 1, durationSeconds <= 86_400 else { throw WorkbenchError.invalid("Duration must be 1…86400 seconds.") }
+        guard adapterID.range(of: "^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$", options: .regularExpression) != nil else {
+            throw WorkbenchError.invalid("Wireless adapter must be a USB VID:PID, such as 0BDA:8812.")
+        }
         let targets = try scope.select(bssids)
         guard !targets.isEmpty else { throw WorkbenchError.invalid("Select at least one in-scope BSSID to capture.") }
         let guest = GuestScope(engagement_id: engagementID, operator: op, authorization: authorization,
-                               duration_seconds: durationSeconds,
+                               adapter_vid_pid: adapterID.lowercased(), duration_seconds: durationSeconds,
                                targets: targets.map { .init(bssid: $0.bssid, channel: $0.channel, essid: $0.essid) })
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
         return try encoder.encode(guest)
@@ -83,6 +88,8 @@ public enum UTMControl {
         public struct Target: Decodable { public let bssid: String; public let channel: Int; public let essid: String? }
         public struct File: Decodable, Equatable { public let path: String; public let sha256: String; public let bytes: Int64 }
         public let engagement_id: String
+        public let adapter_vid_pid: String?
+        public let scope_sha256: String?
         public let targets: [Target]
         public let files: [File]
     }
@@ -90,24 +97,83 @@ public enum UTMControl {
     /// Parse and verify a guest manifest. Fail-closed: the engagement must match and EVERY
     /// captured target must be inside the wireless scope, or nothing is accepted as evidence.
     /// Returns the capture files to pin (after the host copies them locally).
-    public static func verify(manifest data: Data, scope: WirelessScope, engagementID: String) throws -> [GuestManifest.File] {
+    public static func verify(manifest data: Data, scope: WirelessScope, engagementID: String,
+                              selectedTargets: [WirelessTarget]? = nil,
+                              expectedScopeSHA256: String? = nil,
+                              expectedAdapterID: String? = nil) throws -> [GuestManifest.File] {
+        guard data.count <= 1_048_576 else { throw WorkbenchError.invalid("Guest manifest exceeds the 1 MB limit.") }
         let manifest: GuestManifest
         do { manifest = try JSONDecoder().decode(GuestManifest.self, from: data) }
         catch { throw WorkbenchError.invalid("Guest manifest is not readable: \(error.localizedDescription)") }
         guard manifest.engagement_id == engagementID else {
             throw WorkbenchError.invalid("Manifest engagement '\(manifest.engagement_id)' does not match this case '\(engagementID)'.")
         }
+        if let expectedAdapterID {
+            guard manifest.adapter_vid_pid?.lowercased() == expectedAdapterID.lowercased() else {
+                throw WorkbenchError.invalid("Manifest USB adapter id does not match the selected adapter.")
+            }
+        }
+        if let scopeHash = manifest.scope_sha256 {
+            guard scopeHash.count == 64, scopeHash.allSatisfy({ "0123456789abcdef".contains($0) }) else {
+                throw WorkbenchError.invalid("Manifest scope hash is malformed.")
+            }
+        }
+        if let expectedScopeSHA256 {
+            guard manifest.scope_sha256 == expectedScopeSHA256 else {
+                throw WorkbenchError.invalid("Manifest scope hash does not match the exact scope sent to the guest.")
+            }
+        }
         guard !manifest.targets.isEmpty, !manifest.files.isEmpty else {
             throw WorkbenchError.invalid("Manifest has no captured targets or files.")
         }
-        for target in manifest.targets where !scope.contains(bssid: target.bssid) {
-            throw WorkbenchError.invalid("Manifest contains an out-of-scope capture: \(target.bssid). Rejected; nothing pinned.")
+        guard Set(manifest.targets.map { WirelessScope.normalize($0.bssid) }).count == manifest.targets.count else {
+            throw WorkbenchError.invalid("Manifest repeats a captured BSSID.")
         }
+        for target in manifest.targets {
+            let bssid = try scope.authorize(bssid: target.bssid)
+            guard WirelessScope.isValidChannel(target.channel),
+                  let scopedTarget = scope.targets.first(where: { $0.bssid == bssid }),
+                  scopedTarget.channel == target.channel,
+                  scopedTarget.essid == target.essid else {
+                throw WorkbenchError.invalid("Manifest channel or ESSID does not match the authorized scope for \(bssid).")
+            }
+        }
+        if let selectedTargets {
+            let expected = try scope.select(selectedTargets.map(\.bssid))
+            guard Set(expected.map(\.bssid)) == Set(manifest.targets.map { WirelessScope.normalize($0.bssid) }),
+                  expected.count == manifest.targets.count else {
+                throw WorkbenchError.invalid("Manifest targets do not match the selected in-scope BSSIDs.")
+            }
+        }
+        guard manifest.files.count <= manifest.targets.count * 2 else {
+            throw WorkbenchError.invalid("Manifest has more capture files than the selected targets allow.")
+        }
+        guard Set(manifest.files.map(\.path)).count == manifest.files.count else {
+            throw WorkbenchError.invalid("Manifest repeats a capture file.")
+        }
+        let targetNames = Set(manifest.targets.map {
+            WirelessScope.normalize($0.bssid).replacingOccurrences(of: ":", with: "")
+        })
+        var captureNames = Set<String>()
         for file in manifest.files {
-            guard file.sha256.count == 64, file.sha256.allSatisfy({ "0123456789abcdef".contains($0) }), file.bytes >= 0,
-                  !file.path.contains("/"), !file.path.contains(".."), !file.path.isEmpty else {
+            let fileExtension = URL(fileURLWithPath: file.path).pathExtension.lowercased()
+            let components = file.path.split(separator: "-", omittingEmptySubsequences: false)
+            guard file.sha256.count == 64, file.sha256.allSatisfy({ "0123456789abcdef".contains($0) }),
+                  file.bytes > 0, file.bytes <= 1_073_741_824,
+                  file.path.range(of: "^cap-[0-9]{2,3}-[0-9A-Fa-f]{12}-01\\.(cap|csv)$", options: .regularExpression) != nil,
+                  components.count == 4,
+                  ["cap", "csv"].contains(fileExtension),
+                  targetNames.contains(String(components[2]).uppercased()) else {
                 throw WorkbenchError.invalid("Manifest file entry is malformed: \(file.path)")
             }
+            if fileExtension == "cap" {
+                guard captureNames.insert(String(components[2]).uppercased()).inserted else {
+                    throw WorkbenchError.invalid("Manifest repeats a pcap for one BSSID.")
+                }
+            }
+        }
+        guard captureNames == targetNames else {
+            throw WorkbenchError.invalid("Manifest must contain one non-empty pcap for every captured BSSID.")
         }
         return manifest.files
     }

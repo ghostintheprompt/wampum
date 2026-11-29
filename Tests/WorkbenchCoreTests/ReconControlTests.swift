@@ -17,12 +17,30 @@ final class ReconControlTests: XCTestCase {
         XCTAssertThrowsError(try ReconControl.plan(tool: .nmap, executable: fake, target: "host.target.test", extraArgs: [], scope: AuthorizedScope([])))
     }
 
+    func testFrozenPlanMustStillBeInCurrentScope() throws {
+        let plan = try ReconControl.plan(tool: .nmap, executable: fake, target: "host.target.test", extraArgs: ["-sV"], scope: scope)
+        XCTAssertNoThrow(try ReconControl.reauthorize(plan, scope: scope))
+        XCTAssertThrowsError(try ReconControl.reauthorize(plan, scope: AuthorizedScope(["other.test"])))
+    }
+
     func testFfufRequiresFuzzAndInScopeURL() throws {
         let p = try ReconControl.plan(tool: .ffuf, executable: fake, target: "https://app.target.test/FUZZ", extraArgs: ["-w", "list.txt"], scope: scope)
         XCTAssertEqual(p.arguments, ["-u", "https://app.target.test/FUZZ", "-w", "list.txt"])
         XCTAssertEqual(p.receipt.targets, ["app.target.test"])
         XCTAssertThrowsError(try ReconControl.plan(tool: .ffuf, executable: fake, target: "https://app.target.test/admin", extraArgs: [], scope: scope)) // no FUZZ
         XCTAssertThrowsError(try ReconControl.plan(tool: .ffuf, executable: fake, target: "https://evil.example/FUZZ", extraArgs: [], scope: scope)) // out of scope
+    }
+
+    func testExtraArgumentsCannotAddOrOverrideReconTargets() throws {
+        XCTAssertThrowsError(try ReconControl.plan(tool: .nmap, executable: fake, target: "host.target.test", extraArgs: ["-iL", "targets.txt"], scope: scope))
+        XCTAssertThrowsError(try ReconControl.plan(tool: .nmap, executable: fake, target: "host.target.test", extraArgs: ["-sV", "evil.example"], scope: scope))
+        XCTAssertThrowsError(try ReconControl.plan(tool: .ffuf, executable: fake, target: "https://app.target.test/FUZZ", extraArgs: ["-u", "https://evil.example/FUZZ"], scope: scope))
+        XCTAssertThrowsError(try ReconControl.plan(tool: .subfinder, executable: fake, target: "target.test", extraArgs: ["-dL", "domains.txt"], scope: scope))
+    }
+
+    func testNmapOptionValuesAreNotTreatedAsExtraTargets() throws {
+        let plan = try ReconControl.plan(tool: .nmap, executable: fake, target: "host.target.test", extraArgs: ["-p", "80", "--script", "http-title"], scope: scope)
+        XCTAssertEqual(plan.arguments, ["-p", "80", "--script", "http-title", "host.target.test"])
     }
 
     func testFfufImportParsesResults() throws {

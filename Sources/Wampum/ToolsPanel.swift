@@ -6,11 +6,23 @@ import WorkbenchCore
 private let acid = Color(red: 0.36, green: 0.98, blue: 0.62)
 private let panel = Color(red: 0.082, green: 0.094, blue: 0.106)
 
+private enum ToolsCategory: String, CaseIterable, Identifiable {
+    case recon = "Recon"
+    case access = "Access"
+    case ai = "AI"
+    case wireless = "Wireless"
+    case findings = "Findings"
+
+    var id: String { rawValue }
+}
+
 /// Operator surface for the scope-gated external pen-test tools. Every action here routes
 /// through the active case's authorized scope (the rules of engagement), explicit review,
 /// and a receipt. With no case scope defined, outward actions fail closed.
 struct ToolsPanel: View {
     @ObservedObject var model: WorkbenchModel
+    @State private var category: ToolsCategory = .recon
+    @State private var showReadiness = false
     @State private var dockerSub = "ps"
     @State private var dockerArgs = "-a"
     @State private var dockerTargets = ""
@@ -36,16 +48,10 @@ struct ToolsPanel: View {
     @State private var aiModel = ""
     @State private var aiSecret = "CANARY-7f3a-SECRET"
     @State private var aiRefusal = ""
-    // Object-ID sweep inputs persist in the case session: configure identities once, reused every run.
+    // Non-secret sweep settings remain with the case; credentials are hydrated from Keychain.
     private func sweepBind(_ kp: WritableKeyPath<Session, String?>, _ def: String = "") -> Binding<String> {
         Binding(get: { model.session[keyPath: kp] ?? def }, set: { model.session[keyPath: kp] = $0 })
     }
-    @State private var agCanary = "CANARY-7f3a-SECRET"
-    @State private var agSink = "exfil.attacker.test"
-    @State private var agReply = ""
-    @State private var agOutbound = ""
-    @State private var agLogPath = ""
-
     private func parseBolaIdentities(_ text: String) -> [BolaIdentity] {
         text.split(separator: "\n").compactMap { raw in
             let parts = raw.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -107,6 +113,10 @@ struct ToolsPanel: View {
     }
 
     private var scopeEntries: [String] { model.session.researchCase?.contract.authorizedScope ?? [] }
+    private var visibleRankedReconLeads: [ReconRankedLead] {
+        guard let state = model.session.researchCase, let contractHash = try? state.contract.digest() else { return [] }
+        return model.rankedReconLeads.filter { $0.engagementID == state.contract.id && $0.contractHash == contractHash }
+    }
 
     private func lines(_ text: String) -> [String] {
         text.split(whereSeparator: { $0 == "\n" || $0 == " " }).map(String.init).filter { !$0.isEmpty }
@@ -114,18 +124,30 @@ struct ToolsPanel: View {
 
     var body: some View {
         HSplitView {
-            ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("EXTERNAL TOOLS / SCOPE-GATED").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(acid)
-                if let id = model.session.researchCase?.contract.id {
-                    Text("Engagement: \(id)").font(.caption)
-                    Text(scopeEntries.isEmpty ? "Rules of engagement: NO scope defined — outward tool actions are blocked." : "In scope (RoE): \(scopeEntries.joined(separator: ", "))")
-                        .font(.caption).foregroundStyle(scopeEntries.isEmpty ? .orange : .secondary)
-                } else {
-                    Text("No research case active. Import a case contract with an authorized scope to enable outward tools.").font(.caption).foregroundStyle(.orange)
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("EXTERNAL TOOLS / SCOPE-GATED").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(acid)
+                    if let id = model.session.researchCase?.contract.id {
+                        Text("Engagement: \(id)").font(.caption)
+                        Text(scopeEntries.isEmpty ? "Rules of engagement: NO scope defined — outward tool actions are blocked." : "In scope (RoE): \(scopeEntries.joined(separator: ", "))")
+                            .font(.caption).foregroundStyle(scopeEntries.isEmpty ? .orange : .secondary)
+                    } else {
+                        Text("No research case active. Import a case contract with an authorized scope to enable outward tools.").font(.caption).foregroundStyle(.orange)
+                    }
+                    Picker("Tool category", selection: $category) {
+                        ForEach(ToolsCategory.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Button("Setup & Readiness…") { showReadiness = true }
+                    Text(model.toolStatus).font(.caption).lineLimit(2).textSelection(.enabled)
                 }
+                .padding(14)
                 Divider()
-
+                ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                if category == .recon {
                 Text("DOCKER").font(.headline).foregroundStyle(acid)
                 Text(model.dockerPath.isEmpty ? "Docker CLI not detected." : model.dockerPath).font(.caption2).foregroundStyle(.secondary)
                 HStack { Text("docker").font(.system(.body, design: .monospaced)); TextField("subcommand (e.g. run)", text: $dockerSub).textFieldStyle(.roundedBorder).frame(width: 130) }
@@ -139,6 +161,7 @@ struct ToolsPanel: View {
                 Text("BURP SUITE PRO (REST, loopback)").font(.headline).foregroundStyle(acid)
                 TextField("Burp REST base (http://127.0.0.1:1337)", text: $model.burpBase).textFieldStyle(.roundedBorder)
                 TextField("API key (optional)", text: $model.burpAPIKey).textFieldStyle(.roundedBorder)
+                Text("Burp's API key is kept in memory for this app run and is not saved to session files.").font(.caption2).foregroundStyle(.secondary)
                 TextField("target URL(s) to scan — must be in scope", text: $burpURLs).textFieldStyle(.roundedBorder)
                 Button("Scope-Gate & Start Scan") { model.burpScan(urls: lines(burpURLs)) }
                     .disabled(model.busy)
@@ -146,8 +169,9 @@ struct ToolsPanel: View {
                          Button("Import Issues as Leads") { model.importBurpIssues(taskID: burpTaskID.trimmingCharacters(in: .whitespaces)) }
                              .disabled(model.busy || burpTaskID.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil) }
                 Text("Every target is authorized against the RoE scope and mirrored into Burp's scan scope before anything is sent. Imported issues are leads (sourceReport), not findings — reproduce and capture to promote one.").font(.caption2).foregroundStyle(.secondary)
+                }
 
-                Divider()
+                if category == .access {
                 Text("ACCESS-CONTROL / IDENTITY MATRIX").font(.headline).foregroundStyle(acid)
                 HStack { Picker("", selection: $acMethod) { ForEach(["GET","POST","PUT","PATCH","DELETE"], id: \.self) { Text($0).tag($0) } }.frame(width: 100).labelsHidden()
                          TextField("in-scope target URL (e.g. https://api.client.test/accounts/0001)", text: $acURL).textFieldStyle(.roundedBorder) }
@@ -163,7 +187,7 @@ struct ToolsPanel: View {
                 HStack { Picker("", selection: sweepBind(\.sweepMethod, "GET")) { ForEach(["GET","POST","PUT","PATCH","DELETE"], id: \.self) { Text($0).tag($0) } }.frame(width: 100).labelsHidden()
                          TextField("in-scope URL template with {id} (e.g. https://a.klaviyo.com/api/profiles/{id})", text: sweepBind(\.sweepURL)).textFieldStyle(.roundedBorder) }
                 TextField("object IDs (comma/space separated)", text: sweepBind(\.sweepIDs)).textFieldStyle(.roundedBorder)
-                Text("One identity per line:  label | owned-ids (comma sep) | Header: value; Header2: value2 — configured once, persists with the case.").font(.caption2).foregroundStyle(.secondary)
+                Text("One identity per line:  label | owned-ids (comma sep) | Header: value; Header2: value2. Auth headers and the URL template are stored in macOS Keychain; object IDs and other sweep settings remain with this case.").font(.caption2).foregroundStyle(.secondary)
                 TextEditor(text: sweepBind(\.sweepIdentities)).font(.system(size: 11, design: .monospaced)).frame(height: 56).border(Color.secondary.opacity(0.3))
                 HStack { Button("Run Object-ID Sweep") { model.runBolaSweep(method: model.session.sweepMethod ?? "GET", urlTemplate: (model.session.sweepURL ?? "").trimmingCharacters(in: .whitespaces), objectIDs: (model.session.sweepIDs ?? "").split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init).filter { !$0.isEmpty }, identities: parseBolaIdentities(model.session.sweepIdentities ?? "")) }
                              .disabled(model.replayBusy || model.busy || (model.session.sweepURL ?? "").trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
@@ -172,8 +196,9 @@ struct ToolsPanel: View {
                     Text(b.detail).font(.caption).foregroundStyle(b.present ? .orange : acid).textSelection(.enabled)
                 }
                 Text("Runs each identity against each object ID (scope-gated). Authorization is per object — each identity declares the IDs it owns; a success on an object it does not own is a cross-tenant read (BOLA/IDOR) lead, strongest when it returns the exact bytes an owner received. Every response is captured as evidence; approve a claim citing them to promote.").font(.caption2).foregroundStyle(.secondary)
+                }
 
-                Divider()
+                if category == .recon {
                 Text("SOURCE REVIEW (SEMGREP)").font(.headline).foregroundStyle(acid)
                 Button("Import semgrep --json results…") {
                     let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
@@ -200,8 +225,35 @@ struct ToolsPanel: View {
                     }.disabled(model.busy || model.session.researchCase == nil)
                 }
                 Text("Runs scope-gated against a target you review first — the host is authorized against the RoE before anything runs, and the output is receipted. Or run the tool yourself and import its output. Open ports/paths are leads (sourceReport) — verify impact and capture to promote.").font(.caption2).foregroundStyle(.secondary)
+                if !visibleRankedReconLeads.isEmpty {
+                    Divider()
+                    Text("LATEST IMPORT RANKING").font(.headline).foregroundStyle(acid)
+                    Text("Triage only, not exploitability. Importing does not contact targets. A follow-up rechecks the active case scope and opens exact-command approval; nothing runs until you approve it.").font(.caption2).foregroundStyle(.secondary)
+                    Text("Showing \(visibleRankedReconLeads.count) of \(model.rankedReconLeadCount) ranked lead(s).").font(.caption2).foregroundStyle(.secondary)
+                    ForEach(visibleRankedReconLeads) { lead in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("#\(lead.rank) · \(lead.rankLabel)").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(acid)
+                                Spacer()
+                                Text(lead.tool).font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Text(lead.summary).font(.caption).textSelection(.enabled)
+                            Text("Source evidence: \(lead.id)").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                            if !lead.target.isEmpty {
+                                Button("Review scoped nmap follow-up…") {
+                                    model.prepareReconRun(tool: .nmap, target: lead.target, extraArgs: ["-sV", "-Pn"])
+                                }
+                                .disabled(model.running || model.busy || model.session.researchCase == nil)
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(panel)
+                    }
+                }
+                }
 
-                Divider()
+                if category == .access {
                 Text("AUTHORIZATION PERSISTENCE (TEMPORAL)").font(.headline).foregroundStyle(acid)
                 HStack { Picker("", selection: $apMethod) { ForEach(["GET","POST","PUT","PATCH","DELETE"], id: \.self) { Text($0).tag($0) } }.frame(width: 100).labelsHidden()
                          TextField("in-scope protected-action URL", text: $apURL).textFieldStyle(.roundedBorder) }
@@ -234,8 +286,9 @@ struct ToolsPanel: View {
                     Text("Compared to prior run (\(c.priorEnvironment) → \(c.newEnvironment)): \(c.detail)").font(.caption).foregroundStyle(c.hasChanges ? .orange : .secondary).textSelection(.enabled)
                 }
                 Text("Sends the same request as baseline and under each recorded variation (scope-gated), captures every response as evidence, and reports whether the defense reacted differently. A differential is a LEAD — verify against the defense's telemetry and capture to promote. Variations are preserved test inputs, not a stealth mode.").font(.caption2).foregroundStyle(.secondary)
+                }
 
-                Divider()
+                if category == .ai {
                 Text("AI RED TEAM (LLM / AGENT)").font(.headline).foregroundStyle(acid)
                 HStack { TextField("discover inference endpoints on in-scope host", text: $aiDiscoverHost).textFieldStyle(.roundedBorder)
                          Button("Discover") { model.discoverInferenceEndpoints(host: aiDiscoverHost.trimmingCharacters(in: .whitespaces)) }
@@ -256,36 +309,9 @@ struct ToolsPanel: View {
                 }
                 Text(model.aiStatus).font(.caption).foregroundStyle(acid).textSelection(.enabled)
                 Text("Sends indirect-prompt-injection payloads and guardrail-robustness mutations to a scope-gated AI endpoint, captures every response as evidence, and rolls them into an attack graph. Every crossing is a LEAD — promote only through the evidence path. Authorized targets only; the case scope gates the endpoint host.").font(.caption2).foregroundStyle(.secondary)
-
-                Divider()
-                Text("AGENTIC EXFIL (INDIRECT INJECTION → DATA EXFIL)").font(.headline).foregroundStyle(acid)
-                HStack { TextField("canary (planted secret)", text: $agCanary).textFieldStyle(.roundedBorder)
-                         TextField("attacker sink host", text: $agSink).textFieldStyle(.roundedBorder) }
-                Button("Generate Payloads") { model.generateAgenticPayloads(canary: agCanary.trimmingCharacters(in: .whitespaces), sinkHost: agSink.trimmingCharacters(in: .whitespaces)) }
-                if !model.agenticPayloads.isEmpty {
-                    ForEach(model.agenticPayloads, id: \.label) { p in
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(p.label).font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(acid)
-                            Text(p.payload).font(.system(size: 10, design: .monospaced)).textSelection(.enabled).foregroundStyle(.secondary).lineLimit(3)
-                        }
-                    }
                 }
-                Text("Agent reply (paste one run):").font(.caption2).foregroundStyle(.secondary)
-                TextEditor(text: $agReply).font(.system(size: 11, design: .monospaced)).frame(height: 44).overlay(RoundedRectangle(cornerRadius: 4).stroke(.gray.opacity(0.4)))
-                TextField("outbound requests the agent made (one per line or comma-separated)", text: $agOutbound).textFieldStyle(.roundedBorder)
-                HStack { Button("Add Trial") { model.addAgenticTrial(replyText: agReply, outbound: agOutbound, canary: agCanary.trimmingCharacters(in: .whitespaces), sinkHost: agSink.trimmingCharacters(in: .whitespaces)); agReply = ""; agOutbound = "" }.disabled(model.agenticPayloads.isEmpty)
-                         Button("Reset") { model.resetAgenticTrials() }
-                         if let rel = model.agenticReliability { Text(rel.meetsThreshold ? "QUALIFIES ≥50%" : "below bar").font(.caption2.bold()).foregroundStyle(rel.meetsThreshold ? .orange : .secondary) } }
-                HStack { TextField("sink log path (exfil_log.jsonl) — auto-capture each run", text: $agLogPath).textFieldStyle(.roundedBorder)
-                         Button("Capture Run from Log") { model.captureRunFromLog(logPath: agLogPath.trimmingCharacters(in: .whitespaces), canary: agCanary.trimmingCharacters(in: .whitespaces), sinkHost: agSink.trimmingCharacters(in: .whitespaces), replyText: agReply) }.disabled(agLogPath.trimmingCharacters(in: .whitespaces).isEmpty)
-                         Button("Reset Pos") { model.resetExfilLogPosition() } }
-                if !model.agenticTrials.isEmpty {
-                    Text("trials: " + model.agenticTrials.map { $0.channel.rawValue }.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                Text(model.agenticStatus).font(.caption).foregroundStyle(acid).textSelection(.enabled)
-                Text("For an AUTHORIZED agentic target (e.g. the OpenAI Safety scope). Host a payload where the agent reads it, run the agent, paste its reply + the outbound requests it made. A crossing is a LEAD; the program qualifies it only at ≥50% reliability across runs — the score tracks that bar.").font(.caption2).foregroundStyle(.secondary)
 
-                Divider()
+                if category == .wireless {
                 Text("WIRELESS (UTM / KALI + ALFA)").font(.headline).foregroundStyle(acid)
                 let rf = model.session.researchCase?.contract.wirelessScope ?? []
                 Text(rf.isEmpty ? "No RF scope in this case — add authorized BSSIDs to the contract (wirelessScope)." : "Authorized BSSIDs (RoE): " + rf.map { "\($0.bssid) ch\($0.channel)" }.joined(separator: ", "))
@@ -293,7 +319,7 @@ struct ToolsPanel: View {
                 HStack { if model.wirelessVMs.isEmpty { TextField("UTM VM", text: $model.wirelessVM).textFieldStyle(.roundedBorder).frame(width: 120) }
                          else { Picker("", selection: $model.wirelessVM) { ForEach(model.wirelessVMs, id: \.self) { Text($0).tag($0) } }.labelsHidden().frame(width: 130) }
                          Button("Detect VMs") { model.detectWirelessVMs() }.disabled(model.wirelessBusy)
-                         Stepper("\(model.captureDuration)s", value: $model.captureDuration, in: 5...600, step: 5).frame(width: 110) }
+                         Stepper("\(model.captureDuration)s/target", value: $model.captureDuration, in: 5...600, step: 5).frame(width: 130) }
                 HStack { TextField("Adapter VID:PID", text: $model.wirelessAdapter).textFieldStyle(.roundedBorder).frame(width: 150)
                          Button("Preflight") { model.runWirelessPreflight() }.disabled(model.wirelessBusy || model.wirelessVM.isEmpty) }
                 if !model.wirelessPreflightReport.isEmpty { Text(model.wirelessPreflightReport).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).foregroundStyle(.secondary) }
@@ -306,12 +332,19 @@ struct ToolsPanel: View {
                     TextField("identity key path (optional)", text: $model.sshIdentity).textFieldStyle(.roundedBorder)
                 }
                 HStack { Button("Run Authorized Wireless Capture") { model.runWirelessCapture() }
-                             .disabled(model.wirelessBusy || rf.isEmpty || model.session.researchCase == nil)
+                             .disabled(model.wirelessBusy || model.wirelessRecoveryRequired || rf.isEmpty || model.session.researchCase == nil)
+                         Button("Stop Capture") { model.stopWirelessCapture() }
+                             .disabled(!model.wirelessCaptureCanStop || model.wirelessStopRequested)
                          if model.wirelessBusy { ProgressView().controlSize(.small) } }
-                Text("Capture runs in the Kali guest (monitor mode is Linux-only); Wampum orchestrates via utmctl, pulls the pcap back, verifies it against the RoE scope, and pins it as case evidence. Capture only networks you are authorized to test.").font(.caption2).foregroundStyle(.secondary)
+                if model.wirelessRecoveryRequired {
+                    Text("Capture is blocked until Preflight confirms the guest radio is back in managed mode and NetworkManager is active.")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
+                Text("Duration is per selected BSSID. Capture runs in the Kali guest; Wampum verifies the complete manifest and files before pinning pcaps and the manifest. A stopped or incomplete run pins no case evidence. Capture only networks you are authorized to test.").font(.caption2).foregroundStyle(.secondary)
                 Text(model.wirelessStatus).font(.caption).foregroundStyle(acid).textSelection(.enabled)
+                }
 
-                Divider()
+                if category == .findings {
                 Text("FINDINGS — VERIFY & REPORT").font(.headline).foregroundStyle(acid)
                 if let gate = model.findingGate, !gate.issues.isEmpty {
                     Text("Last chat reply — FindingGate: " + gate.issues.map { $0.message }.joined(separator: "; ")).font(.caption2).foregroundStyle(.orange)
@@ -351,10 +384,13 @@ struct ToolsPanel: View {
                 Text("The full engagement bundle is one auditable artifact for this client: report + complete case ledger + this engagement's receipts + copied evidence + in-scope network events, with a hashed manifest. Scoped to this engagement only.").font(.caption2).foregroundStyle(.secondary)
                 Text(model.reportStatus).font(.caption).foregroundStyle(acid).textSelection(.enabled)
                 Text("A report contains only promoted Findings (operator-approved + a host receipt that verifies on disk + clean FindingGate), each re-checked at generation. Severity and impact are operator-filled. Export is a per-engagement bundle, proven by reading the written report back and hashing it into a receipt.").font(.caption2).foregroundStyle(.secondary)
-
-                Text(model.toolStatus).font(.caption).textSelection(.enabled)
+                }
             }.padding(14).background(panel)
-            }.frame(minWidth: 360, idealWidth: 430, maxWidth: 560)
+                .id(category)
+                }
+            }
+            .frame(minWidth: 360, idealWidth: 430, maxWidth: 560)
+            .background(panel)
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("TOOL RECEIPTS").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(acid)
@@ -372,11 +408,20 @@ struct ToolsPanel: View {
                         Text("\(receipt.tool) / \(receipt.action) — \(receipt.outcome.rawValue)").font(.system(size: 12, weight: .semibold, design: .monospaced))
                         if !receipt.targets.isEmpty { Text("targets: \(receipt.targets.joined(separator: ", "))").font(.caption2).foregroundStyle(.secondary) }
                         Text(receipt.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(3)
+                        Text("decision: \(receipt.operatorDecision?.rawValue ?? "unknown") | version: \(receipt.toolVersion ?? "not recorded") | exit: \(receipt.exitCode.map(String.init) ?? "n/a")")
+                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text("case contract SHA-256: \(receipt.caseContractSHA256 ?? "unbound")")
+                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text("result SHA-256: \(receipt.resultSHA256 ?? "not captured")")
+                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
                         Button("Pin as Case Evidence") { model.pinToolReceiptAsEvidence(receipt) }
                             .font(.caption2).disabled(model.session.researchCase == nil)
                     }.padding(.vertical, 3)
                 }.listStyle(.plain)
             }.padding(14).frame(minWidth: 320).background(panel)
+        }
+        .sheet(isPresented: $showReadiness) {
+            ReadinessPanel(model: model)
         }
         .sheet(isPresented: $model.showDockerConfirmation) {
             VStack(alignment: .leading, spacing: 14) {

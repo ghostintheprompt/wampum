@@ -1,4 +1,5 @@
 import XCTest
+import Network
 @testable import WorkbenchCore
 final class NetworkTests:XCTestCase {
     func testLiteralLoopbackAndLookalikes(){
@@ -7,6 +8,17 @@ final class NetworkTests:XCTestCase {
     }
     func testDefaultPlanIsGuarded()throws{let p=try CommandPlan.make(command:"echo local");XCTAssertEqual(p.executable.path,"/usr/bin/sandbox-exec");XCTAssertTrue(p.arguments.contains(CommandPlan.loopbackProfile))}
     func testOneRunGrantDoesNotChangeDefault()throws{XCTAssertEqual(try CommandPlan.make(command:"echo allowed",externalAllowed:true).networkDecision,"EXTERNAL_ALLOWED_ONCE");XCTAssertEqual(try CommandPlan.make(command:"echo local").networkDecision,"DIRECT_SOCKETS_LOOPBACK_ONLY")}
+    func testProxyAndCommandGrantsDoNotWidenOtherComponents()throws{
+        _=try ProxySpec("http://127.0.0.1:8080").configuration()
+        _=try CommandPlan.make(command:"echo approved",externalAllowed:true)
+        XCTAssertEqual(try CommandPlan.make(command:"echo local").networkDecision,"DIRECT_SOCKETS_LOOPBACK_ONLY")
+        let modelConfiguration=OllamaClient.localSessionConfiguration()
+        XCTAssertTrue(modelConfiguration.connectionProxyDictionary?.isEmpty ?? true)
+        XCTAssertTrue(modelConfiguration.proxyConfigurations.isEmpty)
+        let profile=MCPConnection.localBrowserProfile(socketDirectory:URL(fileURLWithPath:"/private/tmp/wampum-browser-policy"))
+        XCTAssertTrue(profile.contains("(deny network-outbound)"))
+        XCTAssertTrue(profile.contains("(allow network-outbound (remote ip \"localhost:*\"))"))
+    }
     func testEmptyCommandRejected(){XCTAssertThrowsError(try CommandPlan.make(command:"  "))}
     func executePython(_ script:String)throws->(Int32,String){
         let command="/usr/bin/python3 -c '"+script.replacingOccurrences(of:"'",with:"'\\''")+"'"

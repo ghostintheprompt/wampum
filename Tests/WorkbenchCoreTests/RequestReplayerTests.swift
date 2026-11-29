@@ -2,6 +2,25 @@ import XCTest
 @testable import WorkbenchCore
 
 final class RequestReplayerTests: XCTestCase {
+    private func startRedirectFixture() throws -> (Process, String) {
+        let server = Process(); server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-u", "-c", """
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+ def do_GET(self):
+  b=b'redirect response'
+  self.send_response(302)
+  self.send_header('Location','http://127.0.0.1:1/private?token=DO_NOT_FOLLOW')
+  self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
+ def log_message(self,*a): pass
+s=http.server.HTTPServer(('127.0.0.1',0),H); print(s.server_port,flush=True); s.handle_request(); s.server_close()
+"""]
+        let pipe = Pipe(); server.standardOutput = pipe; server.standardError = FileHandle.nullDevice
+        try server.run()
+        var bytes = Data(); while !bytes.contains(10) { guard let b = try pipe.fileHandleForReading.read(upToCount: 1), !b.isEmpty else { throw WorkbenchError.invalid("redirect fixture failed") }; bytes.append(b) }
+        return (server, String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     private func startFixture() throws -> (Process, String) {
         let server = Process(); server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         // Vulnerable endpoint: any bearer token returns the same owner record (BOLA); no token = 401.
@@ -52,7 +71,7 @@ s.server_close()
         let replayer = RequestReplayer(guardrail: NetworkGuard())
         let id = ReplayIdentity(label: "x", authorized: true, headers: [:])
         do {
-            _ = try await replayer.send(method: "GET", url: URL(string: "https://not-in-scope.example/")!,
+            _ = try await replayer.send(method: "GET", url: URL(string: "http://127.0.0.1:1/")!,
                                         identity: id, scope: AuthorizedScope(["*.allowed.test"]))
             XCTFail("out-of-scope host must be refused")
         } catch {
@@ -64,10 +83,23 @@ s.server_close()
         let replayer = RequestReplayer(guardrail: NetworkGuard())
         let id = ReplayIdentity(label: "x", authorized: true, headers: [:])
         do {
-            _ = try await replayer.send(method: "GET", url: URL(string: "https://anything.test/")!, identity: id, scope: AuthorizedScope([]))
+            _ = try await replayer.send(method: "GET", url: URL(string: "http://127.0.0.1:1/")!, identity: id, scope: AuthorizedScope([]))
             XCTFail("empty scope authorizes nothing")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("No authorized scope"), error.localizedDescription)
         }
+    }
+
+    func testRedirectIsReturnedWithoutFollowingItsLocation() async throws {
+        let (server, port) = try startRedirectFixture(); defer { if server.isRunning { server.terminate() } }
+        let replayer = RequestReplayer(guardrail: NetworkGuard())
+        let result = try await replayer.send(
+            method: "GET",
+            url: URL(string: "http://127.0.0.1:\(port)/redirect")!,
+            identity: ReplayIdentity(label: "fixture-user", authorized: true, headers: ["Authorization": "Bearer fixture-token"]),
+            scope: AuthorizedScope(["127.0.0.1"])
+        )
+        XCTAssertEqual(result.status, 302)
+        XCTAssertEqual(String(decoding: result.body, as: UTF8.self), "redirect response")
     }
 }

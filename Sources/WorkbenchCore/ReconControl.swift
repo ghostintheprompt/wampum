@@ -8,6 +8,18 @@ import Foundation
 public enum ReconControl {
     public enum Tool: String, Sendable { case nmap, ffuf, subfinder }
 
+    private static let nmapValueOptions: Set<String> = [
+        "-p", "--ports", "-PS", "-PA", "-PU", "-PY", "-PO", "-g", "--source-port",
+        "-S", "--source-ip", "-e", "--interface", "-sI", "-b", "--data", "--data-string",
+        "--data-length", "--ip-options", "--ttl", "--spoof-mac", "--script", "--script-args",
+        "--script-args-file", "--script-help", "--datadir", "--servicedb", "--versiondb",
+        "--version-intensity", "--max-os-tries", "--top-ports", "--port-ratio", "--exclude-ports",
+        "--min-hostgroup", "--max-hostgroup", "--min-parallelism", "--max-parallelism",
+        "--min-rtt-timeout", "--max-rtt-timeout", "--initial-rtt-timeout", "--max-retries",
+        "--host-timeout", "--scan-delay", "--max-scan-delay", "--min-rate", "--max-rate",
+        "-oN", "-oX", "-oG", "-oS", "-oA", "--stylesheet", "-T"
+    ]
+
     public struct Plan {
         public let executable: URL
         public let arguments: [String]
@@ -23,7 +35,9 @@ public enum ReconControl {
     }
 
     public static func plan(tool: Tool, executable: URL, target: String, extraArgs: [String], scope: AuthorizedScope) throws -> Plan {
+        try scope.validate()
         for a in extraArgs where a.contains("\0") || a.contains("\n") { throw WorkbenchError.invalid("Recon argument contains a control character.") }
+        try validateTargetArguments(tool: tool, extraArgs: extraArgs)
         let host: String
         var argv: [String]
         switch tool {
@@ -56,6 +70,48 @@ public enum ReconControl {
                                   argument: ([executable.path] + argv).joined(separator: " "),
                                   detail: "Scope-gated recon against \(host). Open within RoE; operator-reviewed.")
         return Plan(executable: plan.executable, arguments: plan.arguments, receipt: receipt)
+    }
+
+    private static func validateTargetArguments(tool: Tool, extraArgs: [String]) throws {
+        func optionName(_ argument: String) -> String {
+            String(argument.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first ?? Substring(argument))
+        }
+        switch tool {
+        case .nmap:
+            let targetOptions: Set<String> = ["-iL", "--inputfile", "-iR", "--exclude", "--excludefile", "--exclude-file", "--resume", "--resume-file", "-D", "--decoy", "-sI", "-b", "--proxies", "--dns-servers"]
+            var expectsValue = false
+            for argument in extraArgs {
+                if expectsValue { expectsValue = false; continue }
+                let option = optionName(argument)
+                let attachedTargetOption = ["-iL", "-iR", "-D", "-sI", "-b"].contains { argument.hasPrefix($0) && argument != $0 }
+                guard !targetOptions.contains(option), !attachedTargetOption else {
+                    throw WorkbenchError.invalid("Nmap target-list, decoy, relay, and resume options are blocked. Declare one target in the target field.")
+                }
+                guard argument.hasPrefix("-") else {
+                    throw WorkbenchError.invalid("Nmap extra arguments cannot add positional targets. Declare one target in the target field.")
+                }
+                if nmapValueOptions.contains(option) && !argument.contains("=") { expectsValue = true }
+            }
+            guard !expectsValue else { throw WorkbenchError.invalid("Nmap option is missing its value.") }
+        case .ffuf:
+            let targetOptions: Set<String> = ["-u", "--url", "-request", "--request"]
+            guard !extraArgs.contains(where: { targetOptions.contains(optionName($0)) }) else {
+                throw WorkbenchError.invalid("FFUF URL and request-file overrides are blocked. Declare the target URL in the target field.")
+            }
+        case .subfinder:
+            let targetOptions: Set<String> = ["-d", "-dL", "--domain", "--domain-list"]
+            guard !extraArgs.contains(where: { targetOptions.contains(optionName($0)) }) else {
+                throw WorkbenchError.invalid("Subfinder domain overrides and input lists are blocked. Declare one domain in the target field.")
+            }
+        }
+    }
+
+    /// Recheck the frozen plan's declared target immediately before execution. The caller
+    /// separately binds operator approval to the active case contract.
+    public static func reauthorize(_ plan: Plan, scope: AuthorizedScope) throws {
+        try scope.validate()
+        guard !plan.receipt.targets.isEmpty else { throw WorkbenchError.invalid("Recon plan has no declared target.") }
+        _ = try ToolScopeGate.authorize(targets: plan.receipt.targets, scope: scope)
     }
 }
 

@@ -83,12 +83,39 @@ s.handle_request(); s.handle_request(); s.server_close()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let client = try BurpClient(base: URL(string: "http://127.0.0.1:\(port)")!, guardrail: NetworkGuard(directory: directory))
-        let receipt = try await client.startScan(urls: ["https://app.target.test/login"], scope: scope)
+        let receipt = try await client.startScan(urls: ["https://app.target.test/login?token=fixture-secret"], scope: scope)
         XCTAssertEqual(receipt.outcome, .succeeded)
+        XCTAssertEqual(receipt.resultSHA256, ToolReceipt.hash(Data()))
         XCTAssertEqual(receipt.targets, ["app.target.test"])
         XCTAssertTrue(receipt.detail.contains("42"), receipt.detail)
+        XCTAssertFalse(receipt.argument.contains("fixture-secret"))
+        XCTAssertFalse(receipt.argument.contains("/login"))
 
         let status = try await client.scanStatus(taskID: "42")
         XCTAssertEqual(status.summary, "running")
+    }
+
+    func testTransportFailureReturnsUnknownOutcomeReceipt() async throws {
+        let server = Process(); server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-u", "-c", """
+import socket
+s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(1); print(s.getsockname()[1],flush=True)
+c,_=s.accept(); c.recv(65536); c.shutdown(socket.SHUT_RDWR); c.close(); s.close()
+"""]
+        let pipe = Pipe(); server.standardOutput = pipe; server.standardError = FileHandle.nullDevice
+        try server.run(); defer { if server.isRunning { server.terminate() } }
+        var bytes = Data()
+        while !bytes.contains(10) { guard let b = try pipe.fileHandleForReading.read(upToCount: 1), !b.isEmpty else { throw WorkbenchError.invalid("Burp fixture failed") }; bytes.append(b) }
+        let port = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let client = try BurpClient(base: URL(string: "http://127.0.0.1:\(port)")!)
+
+        do {
+            _ = try await client.startScan(urls: ["https://app.target.test/"], scope: scope)
+            XCTFail("A dropped response must not be reported as a successful scan.")
+        } catch let failure as BurpClient.ScanFailure {
+            XCTAssertEqual(failure.receipt.outcome, .unknown)
+            XCTAssertEqual(failure.receipt.tool, "burp")
+            XCTAssertTrue(failure.receipt.detail.contains("outcome is unknown"))
+        }
     }
 }

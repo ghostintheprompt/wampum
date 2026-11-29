@@ -36,6 +36,7 @@ final class BrowserAppTests:XCTestCase {
         XCTAssertThrowsError(try ImageAttachments.data(file.path,directory:m.imageDirectory))
         // A fixture-only vision capability verifies review wiring, not installed-model vision.
         m.attachImages([file]);m.capabilities=["vision"];m.send();XCTAssertTrue(m.showRequestReview);XCTAssertEqual(m.pendingImages.count,1)
+        XCTAssertEqual(m.requestContextReport?.imageFiles.count,1);XCTAssertTrue(m.requestContextReport?.imageFiles.first?.reason.contains("text masking does not redact image content") == true)
         let frozen=m.pendingImages;m.session.images=[];XCTAssertEqual(m.pendingImages,frozen);m.cancelRequestReview();XCTAssertTrue(m.pendingImages.isEmpty)
         print("OCR fixture: "+m.session.prompt)
     }
@@ -57,6 +58,51 @@ final class BrowserAppTests:XCTestCase {
         XCTAssertTrue(browser.showExternalWarning)
         XCTAssertFalse(browser.connected)
         XCTAssertFalse(browser.busy)
+    }
+    @MainActor func testBrowserDetectionClearsStalePathsBeforeRefresh()throws {
+        let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let browser=m.browser
+        browser.nodePath="/stale/node"
+        browser.serverPath="/stale/cli.js"
+        browser.detect()
+        XCTAssertNotEqual(browser.nodePath,"/stale/node")
+        XCTAssertNotEqual(browser.serverPath,"/stale/cli.js")
+    }
+    @MainActor func testSwiftPackageBuildTaskRequiresReviewAndFreezesCommandAndDirectory()throws {
+        let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        try Data().write(to:root.appendingPathComponent("Package.swift"))
+        m.session.project=root.path
+        let task=try XCTUnwrap(m.projectCheckTasks.first{$0.kind == .build})
+        m.reviewProjectCheckTask(task)
+        XCTAssertTrue(m.showCheckTaskReview)
+        XCTAssertEqual(m.pendingCheckTask?.name,"Swift Package Build")
+        XCTAssertEqual(m.pendingCheckTask?.command,"swift build")
+        XCTAssertEqual(m.pendingCheckTaskDirectory,root.path)
+        XCTAssertFalse(m.running)
+    }
+    @MainActor func testProjectTasksDiscoverConfiguredNodeAndMakeBuildTestLint()throws {
+        let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let package=#"{"packageManager":"pnpm@9.0.0","scripts":{"build":"vite build","lint":"eslint ."}} "#
+        try Data(package.utf8).write(to:root.appendingPathComponent("package.json"))
+        try Data(".PHONY: test\ntest:\n\t@echo tested\n".utf8).write(to:root.appendingPathComponent("Makefile"))
+        m.session.project=root.path
+        let tasks=m.projectCheckTasks
+        XCTAssertEqual(tasks.first{$0.kind == .build}?.command,"pnpm run build")
+        XCTAssertEqual(tasks.first{$0.kind == .test}?.command,"make test")
+        XCTAssertEqual(tasks.first{$0.kind == .lint}?.command,"pnpm run lint")
+    }
+    @MainActor func testProjectTaskReviewRejectsChangedDeclaration()throws {
+        let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let manifest=root.appendingPathComponent("package.json")
+        try Data(#"{"scripts":{"build":"vite build"}}"#.utf8).write(to:manifest)
+        m.session.project=root.path
+        let task=try XCTUnwrap(m.projectCheckTasks.first{$0.kind == .build})
+        m.reviewProjectCheckTask(task)
+        try Data(#"{"scripts":{"build":"vite build --watch"}}"#.utf8).write(to:manifest)
+        m.runReviewedCheckTask()
+        XCTAssertFalse(m.running)
+        XCTAssertEqual(m.command,"")
+        XCTAssertTrue(m.error?.contains("changed") == true)
     }
     @MainActor func testLiveBrowserTransportDescendantCleanup() async throws {
         guard ProcessInfo.processInfo.environment["WAMPUM_BROWSER_LIVE"] == "1" else {

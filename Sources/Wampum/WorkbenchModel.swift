@@ -2,6 +2,60 @@ import SwiftUI
 import AppKit
 import WorkbenchCore
 
+struct ProjectSearchMatch: Identifiable, Equatable {
+    let project: String
+    let path: String
+    let line: Int
+    let excerpt: String
+    var id: String { "\(project):\(path):\(line)" }
+}
+
+private enum GitReviewCaptureResult: Sendable {
+    case success(GitReviewSnapshot)
+    case failure(String)
+}
+
+struct RequestContextFile: Identifiable {
+    let path: String
+    let byteCount: Int?
+    let reason: String
+    var id: String { path }
+}
+
+struct RequestContextReport {
+    let includedFiles: [RequestContextFile]
+    let omittedFiles: [RequestContextFile]
+    let includedSources: [String]
+    let omittedSources: [String]
+    let contextTokens: Int
+    let outputReserveTokens: Int
+    let estimatedInputTokens: Int
+    let imageReserveTokens: Int
+    let omittedHistoryMessages: Int
+    let editorBytes: Int
+    let editorByteLimit: Int
+    let buildSourceByteLimit: Int?
+    let maskingReplacements: Int
+    let imageFiles: [RequestContextFile]
+}
+
+struct ReconRankedLead: Identifiable {
+    let id: String
+    let engagementID: String
+    let contractHash: String
+    let tool: String
+    let rank: Int
+    let rankLabel: String
+    let target: String
+    let summary: String
+}
+
+private struct BuildContextManifest {
+    let includedFiles: [RequestContextFile]
+    let omittedFiles: [RequestContextFile]
+    let sourceByteLimit: Int
+}
+
 @MainActor final class WorkbenchModel: ObservableObject {
     @Published var session = Session()
     @Published var files: [String] = []
@@ -15,6 +69,10 @@ import WorkbenchCore
     @Published var includeOpenFiles = false
     @Published var evidenceReviewMode = false
     @Published var contextStatus = "Context estimate appears before inference."
+    @Published var projectSearchResults: [ProjectSearchMatch] = []
+    @Published var projectSearchStatus = "Search saved text files in the selected project."
+    @Published var editorJumpLine = 0
+    @Published var editorJumpSequence = 0
     @Published var command = ""
     @Published var output = "No check run yet."
     @Published var running = false
@@ -23,8 +81,14 @@ import WorkbenchCore
     @Published var patchPreview = ""
     @Published var patchPaths: [String] = []
     @Published var showPatchReview = false
+    @Published var patchReviewSection = "proposed"
+    @Published var gitReviewDiffKind = "unstaged"
+    @Published var gitReviewSnapshot: GitReviewSnapshot?
+    @Published var gitReviewNotice = "Git status has not been captured."
+    @Published var gitReviewBusy = false
     private var pendingPatch: ReviewedPatch?
     private var pendingPatchRoot = ""
+    private var gitReviewTask: Task<Void, Never>?
     private var buildContextDocuments: [EditorDocument]?
     @Published var showDocumentReview=false
     @Published var documentCodePreview=""
@@ -36,6 +100,9 @@ import WorkbenchCore
     @Published var networkEvents:[NetworkEvent]=[]
     @Published var showNetworkConfirmation=false
     @Published var pendingNetworkCommand=""
+    @Published var showCheckTaskReview=false
+    @Published var pendingCheckTask: ProjectCheckTask?
+    @Published var pendingCheckTaskDirectory=""
     @Published var privacy=PrivacySettings()
     @Published var showQualityReview = false
     @Published var evaluatingQuality = false
@@ -48,11 +115,17 @@ import WorkbenchCore
     @Published var toolReceipts:[ToolReceipt]=[]
     @Published var dockerPath=""
     @Published var toolStatus="No external tool invoked."
+    @Published var rankedReconLeads:[ReconRankedLead]=[]
+    @Published var rankedReconLeadCount=0
     @Published var burpBase="http://127.0.0.1:1337"
     @Published var burpAPIKey=""
     var pendingDockerPlan:DockerControl.Plan?
+    private var pendingDockerCaseID:String?
+    private var pendingDockerContractHash:String?
     @Published var showDockerConfirmation=false
     var pendingReconPlan:ReconControl.Plan?
+    private var pendingReconCaseID:String?
+    private var pendingReconContractHash:String?
     @Published var showReconConfirmation=false
     // Wireless (UTM/Kali) capture controller state.
     @Published var wirelessVM="Kali"
@@ -65,6 +138,14 @@ import WorkbenchCore
     @Published var wirelessVMs:[String]=[]
     @Published var wirelessPreflightReport=""
     @Published var wirelessBusy=false
+    @Published var wirelessCaptureCanStop=false
+    @Published var wirelessStopRequested=false
+    @Published var wirelessRecoveryRequired=false
+    private var wirelessCapturePID:String?
+    private var wirelessCaptureScriptPath:String?
+    private var wirelessCaptureTransport:GuestTransport?
+    private var wirelessStopFailure:String?
+    private var wirelessCaptureAwaitingStop=false
     // SSH fallback (used when the guest lacks the QEMU guest agent).
     @Published var wirelessUseSSH=false
     @Published var sshHost="127.0.0.1"
@@ -77,6 +158,8 @@ import WorkbenchCore
     @Published var showSourceCoverage=false
     @Published var showRequestReview=false
     @Published var requestPreview=""
+    @Published var requestContextReport: RequestContextReport?
+    @Published var requestReviewSection = "context"
     @Published var maskingCount=0
     @Published var externalURL=""
     @Published var showProbeReview=false
@@ -110,6 +193,11 @@ import WorkbenchCore
     var persistenceBlocked = false
     var checkRecordBlocked = false
     var lastCheck: CheckRecord?
+    private var buildContextManifest: BuildContextManifest?
+    private let sweepCredentialStore = KeychainCredentialStore()
+    private var loadedSweepCredentialAccounts = Set<String>()
+    private var cachedSweepCredentials: [String: SweepCredentialSecrets] = [:]
+    private var credentialStorageBlocked = false
 
     init(stateDirectory: URL? = nil, ollamaBase: URL = URL(string:"http://127.0.0.1:11434")!) {
         let override = ProcessInfo.processInfo.environment["WAMPUM_STATE_DIR"]
@@ -130,13 +218,38 @@ import WorkbenchCore
             catch { persistenceBlocked=true }
             self.error = "Session could not be restored. A recovery copy was attempted; automatic writes are blocked if it failed."
         }
+        if !persistenceBlocked {
+            var loaded = session
+            do {
+                let legacyCredentials = try hydrateSweepCredentials(in: &loaded)
+                session = loaded
+                if legacyCredentials {
+                    var scrubErrors: [String] = []
+                    do { try store.save(loaded) }
+                    catch { scrubErrors.append("session.json: \(error.localizedDescription)") }
+                    if loaded.lab != nil {
+                        do { try ScenarioStore(directory: store.directory).save(loaded) }
+                        catch { scrubErrors.append("scenario: \(error.localizedDescription)") }
+                    }
+                    if !scrubErrors.isEmpty {
+                        self.error = "Sweep credentials were migrated to Keychain, but old copies could not be fully scrubbed (\(scrubErrors.joined(separator: "; "))). They will be retried on the next save."
+                    }
+                }
+            } catch {
+                session = loaded
+                self.error = error.localizedDescription
+            }
+        }
         do { labs=try ScenarioStore(directory:store.directory).entries() } catch { self.error="Scenario index unreadable; saved scenarios preserved." }
         do {
             let records=CheckRecordStore(directory:directory)
             if var record=try records.load() {
                 if record.state == .running { record.state = .interrupted;try records.save(record) }
                 lastCheck=record
-                output="Saved check in \(record.project):\n$ \(record.command)\n"+(try records.output(record))+"\nState: \(record.state.rawValue) / Exit: \(record.exitCode.map(String.init) ?? "unknown")"
+                let task=record.taskName.map{"Task: \($0)\n"} ?? ""
+                let source=record.taskSource.map{"Task source: \($0)\n"} ?? ""
+                let network=record.networkDecision.map{"Network mode: \($0)\n"} ?? "Network mode: unknown (legacy check)\n"
+                output="Saved check in \(record.project):\n"+task+source+"$ \(record.command)\n"+network+(try records.output(record))+"\nState: \(record.state.rawValue) / Exit: \(record.exitCode.map(String.init) ?? "unknown")"
                 if record.state == .interrupted {status="Previous check lost its owner and may still be running. Output preserved; nothing was restarted."}
             }
         } catch {checkRecordBlocked=true;self.error="Saved check evidence is unreadable. Checks are blocked until last-check.json or its log is repaired; existing evidence was preserved."}
@@ -145,9 +258,96 @@ import WorkbenchCore
     var workspace: Workspace? { try? Workspace(root:URL(fileURLWithPath:session.project)) }
     var dirty: Bool { !session.file.isEmpty && session.draft != session.original }
     func persist() { guard !persistenceBlocked else { return };do {
+        try persistCurrentSweepCredentials(in: &session)
         if session.lab != nil { try ScenarioStore(directory:store.directory).save(session) }
         try store.save(session)
     } catch { self.error = error.localizedDescription } }
+
+    private func sweepCredentialAccount(for value: Session) -> String {
+        let profile: String
+        if let caseID = value.researchCase?.contract.id {
+            profile = "case:\(caseID)"
+        } else if let scenarioID = value.lab?.id {
+            profile = "scenario:\(scenarioID)"
+        } else if !value.project.isEmpty {
+            let project = URL(fileURLWithPath: value.project).standardizedFileURL.resolvingSymlinksInPath().path
+            profile = "project:\(project)"
+        } else {
+            profile = "general"
+        }
+        return KeychainCredentialStore.account(stateDirectory: store.directory, profile: profile)
+    }
+
+    private func sweepCredentials(in value: Session) -> SweepCredentialSecrets {
+        SweepCredentialSecrets(
+            identities: value.sweepIdentities.flatMap { $0.isEmpty ? nil : $0 },
+            urlTemplate: value.sweepURL.flatMap { $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    @discardableResult
+    private func hydrateSweepCredentials(in value: inout Session) throws -> Bool {
+        guard !credentialStorageBlocked else {
+            throw WorkbenchError.invalid("Reusable sweep credentials are unavailable. Resolve the macOS Keychain issue and restart Wampum; session and checkpoint writes remain blocked.")
+        }
+
+        let account = sweepCredentialAccount(for: value)
+        let hadLegacyCredentials = value.sweepIdentities != nil || value.sweepURL != nil
+
+        do {
+            let selected: SweepCredentialSecrets
+            if loadedSweepCredentialAccounts.contains(account) {
+                selected = cachedSweepCredentials[account] ?? SweepCredentialSecrets()
+            } else if let data = try sweepCredentialStore.read(account: account) {
+                selected = try JSONDecoder().decode(SweepCredentialSecrets.self, from: data)
+                cachedSweepCredentials[account] = selected
+                loadedSweepCredentialAccounts.insert(account)
+            } else {
+                selected = sweepCredentials(in: value)
+                if selected.hasValues {
+                    try sweepCredentialStore.write(try JSONEncoder().encode(selected), account: account)
+                }
+                cachedSweepCredentials[account] = selected
+                loadedSweepCredentialAccounts.insert(account)
+            }
+            value.sweepIdentities = selected.identities
+            value.sweepURL = selected.urlTemplate
+            return hadLegacyCredentials
+        } catch {
+            credentialStorageBlocked = true
+            throw WorkbenchError.invalid(
+                "Reusable sweep credentials could not be safely accessed in macOS Keychain. Existing session files were left untouched, and session/checkpoint writes are blocked until the Keychain issue is resolved and Wampum is restarted. \(error.localizedDescription)"
+            )
+        }
+    }
+
+    private func persistCurrentSweepCredentials(in value: inout Session) throws {
+        if !loadedSweepCredentialAccounts.contains(sweepCredentialAccount(for: value)) {
+            _ = try hydrateSweepCredentials(in: &value)
+        }
+
+        let account = sweepCredentialAccount(for: value)
+        let current = sweepCredentials(in: value)
+        let previous = cachedSweepCredentials[account] ?? SweepCredentialSecrets()
+        guard current != previous else { return }
+
+        do {
+            if current.hasValues {
+                try sweepCredentialStore.write(try JSONEncoder().encode(current), account: account)
+            } else {
+                try sweepCredentialStore.delete(account: account)
+            }
+            cachedSweepCredentials[account] = current
+            value.sweepIdentities = current.identities
+            value.sweepURL = current.urlTemplate
+        } catch {
+            credentialStorageBlocked = true
+            throw WorkbenchError.invalid(
+                "Reusable sweep credentials could not be safely saved in macOS Keychain. Session and checkpoint writes are blocked until the Keychain issue is resolved and Wampum is restarted. \(error.localizedDescription)"
+            )
+        }
+    }
+
     func importScenarios() {
         let panel=NSOpenPanel();panel.allowedContentTypes=[.json];panel.allowsMultipleSelection=false
         if panel.runModal() == .OK,let url=panel.url { importScenarios(from:url) }
@@ -183,6 +383,8 @@ import WorkbenchCore
                     target.notes="Read BRIEF.md and STATE.md explicitly from this scenario. Capture current browser observations in the Browser workspace when needed. Record the observed environment and markers before judging a result."
                 }
             } else { target=try scenarios.loadGeneral() ?? Session() }
+            try persistCurrentSweepCredentials(in: &session)
+            _ = try hydrateSweepCredentials(in: &target)
             if session.lab != nil {try scenarios.save(session)} else {try scenarios.saveGeneral(session)}
             // Commit the active selection only after its session is safely on disk.
             if target.lab != nil {try scenarios.save(target)}
@@ -195,11 +397,12 @@ import WorkbenchCore
     /// A failed checkpoint must prevent destructive editor transitions.
     func checkpointSession() throws {
         guard !persistenceBlocked else { throw WorkbenchError.invalid("Repair session storage before closing or replacing drafts.") }
+        try persistCurrentSweepCredentials(in: &session)
         try saveEditorSession(session)
         let directory = store.directory.appendingPathComponent("checkpoints")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let url = directory.appendingPathComponent("\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString).json")
-        try JSONEncoder().encode(session.persistableEditorSession).write(to: url, options: .atomic)
+        try JSONEncoder().encode(session.persistableSession).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
     func snapshot() {
@@ -208,6 +411,14 @@ import WorkbenchCore
     }
     func saveEditorSession(_ target: Session) throws {
         guard !persistenceBlocked else { throw WorkbenchError.invalid("Repair session storage before changing editor tabs.") }
+        var target = target
+        if sweepCredentialAccount(for: target) == sweepCredentialAccount(for: session) {
+            try persistCurrentSweepCredentials(in: &target)
+        } else {
+            target.sweepIdentities = nil
+            target.sweepURL = nil
+            _ = try hydrateSweepCredentials(in: &target)
+        }
         if target.lab != nil { try ScenarioStore(directory: store.directory).save(target) }
         try store.save(target)
     }
@@ -246,12 +457,12 @@ import WorkbenchCore
     func chooseProject() {
         let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false;panel.allowsMultipleSelection=false
         if panel.runModal() == .OK, let url=panel.url {
-            if busy || running || showRequestReview || showProposal || showPatchReview || browser.connected || browser.busy || browser.disconnecting || controller.enabled {error="Finish the active run or review before changing projects.";return};do { try checkpointSession(); buildContextDocuments=nil; session=Session();session.project=url.path;command="";output="No check run yet.";refreshFiles();persist();status="Project: \(url.lastPathComponent)" } catch { self.error=error.localizedDescription }
+            if busy || running || showRequestReview || showProposal || showPatchReview || browser.connected || browser.busy || browser.disconnecting || controller.enabled {error="Finish the active run or review before changing projects.";return};do { try checkpointSession(); buildContextDocuments=nil;buildContextManifest=nil; session=Session();session.project=url.path;_ = try hydrateSweepCredentials(in: &session);command="";output="No check run yet.";refreshFiles();persist();status="Project: \(url.lastPathComponent)" } catch { self.error=error.localizedDescription }
         }
     }
     func closeProject() {
         if busy || running || showRequestReview || showProposal || showPatchReview || browser.connected || browser.busy || browser.disconnecting || controller.enabled {error="Finish the active run or review before closing the project.";return}
-        do { try checkpointSession(); buildContextDocuments=nil; session=Session(); files=[]; command=""; output="No check run yet."; persist(); status="Project closed. No project selected." } catch { self.error=error.localizedDescription }
+        do { try checkpointSession(); buildContextDocuments=nil;buildContextManifest=nil; session=Session();_ = try hydrateSweepCredentials(in: &session); files=[]; command=""; output="No check run yet."; persist(); status="Project closed. No project selected." } catch { self.error=error.localizedDescription }
     }
     func refreshFiles() {
         guard !session.project.isEmpty else { return }
@@ -268,8 +479,88 @@ import WorkbenchCore
             self.error = "Could not read project files at \(session.project): \(error.localizedDescription)"
         }
     }
+    func searchProjectContents(_ query: String) {
+        let needle=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        projectSearchResults=[]
+        guard !needle.isEmpty else {projectSearchStatus="Enter text to search.";return}
+        guard needle.utf8.count<=256 else {projectSearchStatus="Search text is limited to 256 bytes.";return}
+        guard let workspace else {projectSearchStatus="Choose a project before searching.";return}
+        let searchPaths:[String]
+        do {searchPaths=try workspace.files()} catch {
+            projectSearchStatus="Could not list project files: \(error.localizedDescription)"
+            self.error=projectSearchStatus
+            return
+        }
+        let searchableExtensions:Set<String>=["swift","py","js","jsx","ts","tsx","cjs","mjs","sh","bash","zsh","json","md","txt","yaml","yml","toml","xml","html","css","scss","sql","go","rs","java","c","h","cpp","rb","php","tf","proto","sol"]
+        let searchableNames:Set<String>=["Makefile","GNUmakefile","Dockerfile","Gemfile","Rakefile"]
+        let perFileLimit:Int64=1_048_576
+        let totalLimit:Int64=16_777_216
+        let resultLimit=200
+        var matches:[ProjectSearchMatch]=[]
+        var skipped:[String]=[]
+        var scannedFiles=0
+        var scannedBytes:Int64=0
+        var reachedLimit=false
+        for path in searchPaths {
+            let filename=URL(fileURLWithPath:path).lastPathComponent
+            let ext=URL(fileURLWithPath:path).pathExtension.lowercased()
+            guard searchableExtensions.contains(ext) || searchableNames.contains(filename) else {continue}
+            let url:URL
+            do {url=try workspace.resolve(path)} catch {
+                projectSearchStatus="Search stopped at \(path): \(error.localizedDescription)"
+                projectSearchResults=matches
+                return
+            }
+            let attributes:[FileAttributeKey:Any]
+            do {attributes=try FileManager.default.attributesOfItem(atPath:url.path)} catch {
+                skipped.append("\(path) (metadata unavailable)")
+                continue
+            }
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                skipped.append("\(path) (not a regular file)")
+                continue
+            }
+            let size=(attributes[.size] as? NSNumber)?.int64Value ?? Int64.max
+            guard size>=0,size<=perFileLimit else {
+                skipped.append("\(path) (over 1 MiB)")
+                continue
+            }
+            guard scannedBytes+size<=totalLimit else {reachedLimit=true;break}
+            let contents:String
+            do {contents=try workspace.read(path)} catch {
+                skipped.append("\(path) (not readable UTF-8 text)")
+                continue
+            }
+            scannedFiles+=1;scannedBytes+=size
+            for (index,rawLine) in contents.split(separator:"\n",omittingEmptySubsequences:false).enumerated() {
+                let line=String(rawLine)
+                guard line.range(of:needle,options:.caseInsensitive) != nil else {continue}
+                let trimmed=line.trimmingCharacters(in:.whitespacesAndNewlines)
+                let excerpt=String(trimmed.prefix(240))+(trimmed.count>240 ? "..." : "")
+                matches.append(ProjectSearchMatch(project:workspace.root.path,path:path,line:index+1,excerpt:excerpt))
+                if matches.count>=resultLimit {reachedLimit=true;break}
+            }
+            if reachedLimit {break}
+        }
+        projectSearchResults=matches
+        var status="\(matches.count) match(es) in \(scannedFiles) files; \(scannedBytes/1024) KiB scanned."
+        if reachedLimit {status += " Search limit reached; results may be incomplete."}
+        if !skipped.isEmpty {status += " Skipped \(skipped.count) oversized, non-text, or unreadable file(s): "+skipped.prefix(3).joined(separator:", ")+(skipped.count>3 ? ", ..." : "")}
+        projectSearchStatus=status
+    }
+    func openProjectSearchResult(_ result: ProjectSearchMatch) {
+        guard let workspace,workspace.root.path==result.project else {
+            error="Search result belongs to a different project. Search again before opening it."
+            return
+        }
+        openFile(result.path)
+        guard session.file==result.path else {return}
+        editorJumpLine=result.line
+        editorJumpSequence+=1
+    }
     func openFile(_ path: String) {
         guard !showProposal, !showPatchReview, !showRequestReview, !showDocumentReview else { error = "Finish the current file or model-request review before switching tabs."; return }
+        editorJumpLine=0
         do {
             guard let workspace else { return }
             _ = try workspace.resolve(path, existing: false)
@@ -319,6 +610,8 @@ import WorkbenchCore
         guard let workspace, !session.file.isEmpty else { error = "Open a Markdown brief in the project first."; return }
         guard session.file.lowercased().hasSuffix(".md") else { error = "Build from MD needs the active file to be a Markdown brief."; return }
         guard !dirty else { error = "Save the brief before building so the request matches the project file."; return }
+        buildContextDocuments = nil
+        buildContextManifest = nil
         evidenceReviewMode = false
         includeEditor = true
         includeOpenFiles = false
@@ -329,11 +622,13 @@ import WorkbenchCore
         do {
             let generated: Set<String> = ["vendor", "node_modules", "dist", "build", ".build", ".git", "coverage", "artifacts", "generated"]
             let lockFiles: Set<String> = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Cargo.lock", "Podfile.lock", "poetry.lock", "uv.lock"]
-            let sourcePaths = try workspace.files().filter { path in
+            let sourceExtensions: Set<String> = ["swift", "ts", "tsx", "js", "jsx", "py", "html", "css", "json", "toml", "yml", "yaml", "go", "rs", "sh", "bash", "c", "h", "cpp", "java", "kt", "php", "rb", "sql", "xml", "sol"]
+            let projectPaths = try workspace.files()
+            let sourcePaths = projectPaths.filter { path in
                 let components = path.split(separator: "/").map(String.init)
                 guard !components.contains(where: generated.contains), !lockFiles.contains(components.last ?? "") else { return false }
                 let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
-                return ["swift", "ts", "tsx", "js", "jsx", "py", "html", "css", "json", "toml", "yml", "yaml", "go", "rs", "sh", "bash", "c", "h", "cpp", "java", "kt", "php", "rb", "sql", "xml", "sol"].contains(ext)
+                return sourceExtensions.contains(ext)
             }
             let referenced = sourcePaths.filter { session.draft.contains($0) }
             let entrypoints = ["index.html", "main.html", "mixer.html", "main.swift", "main.py", "main.ts", "main.js", "app.tsx", "app.jsx"]
@@ -346,20 +641,28 @@ import WorkbenchCore
             let existingDrafts = Dictionary(uniqueKeysWithValues: editorDocuments.map { ($0.path, $0) })
             let brief = EditorDocument(path: briefPath, draft: session.draft, original: session.original)
             var selected: [EditorDocument] = []
-            var sourceBytes = brief.draft.utf8.count
             let sourceBudget = 84_000
+            var sourceBytes = brief.draft.utf8.count
+            var unreadablePaths = Set<String>()
             for path in ranked {
-                guard let document = existingDrafts[path] ?? (try? workspace.read(path)).map({ EditorDocument(path: path, draft: $0, original: $0) }) else { continue }
+                guard let document = existingDrafts[path] ?? (try? workspace.read(path)).map({ EditorDocument(path: path, draft: $0, original: $0) }) else {
+                    unreadablePaths.insert(path)
+                    continue
+                }
                 let nextBytes = sourceBytes + document.draft.utf8.count
-                let explicitlyNamed = referenced.contains(path)
-                if nextBytes > sourceBudget && !(selected.isEmpty && explicitlyNamed && document.draft.utf8.count <= sourceBudget) { continue }
+                if nextBytes > sourceBudget { continue }
                 selected.append(document); sourceBytes = nextBytes
             }
-            guard !selected.isEmpty else { throw WorkbenchError.invalid("No project source files were available to build from. Add a source path to the brief or create a source file first.") }
+            guard !selected.isEmpty else {
+                let detail = brief.draft.utf8.count > sourceBudget
+                    ? "The brief alone exceeds the 84,000-byte Build from MD limit."
+                    : "No readable eligible project source fits with the brief."
+                throw WorkbenchError.invalid("\(detail) Shorten the brief or source files, or add a supported source file.")
+            }
             let researchContext = try session.researchCase?.requestContext() ?? ""
             let omittedNote: () -> String = {
-                let paths = sourcePaths.filter { path in !selected.contains(where: { $0.path == path }) }
-                return paths.isEmpty ? "" : "\nSOURCE PATHS NOT ATTACHED (context budget): \(paths.prefix(10).joined(separator: ", "))\(paths.count > 10 ? ", and \(paths.count - 10) more" : "")"
+                let paths = projectPaths.filter { path in path != briefPath && !selected.contains(where: { $0.path == path }) }
+                return paths.isEmpty ? "" : "\nPROJECT PATHS NOT ATTACHED (names only; source filters, unreadable/oversized files, or context budgets may apply): \(paths.prefix(10).joined(separator: ", "))\(paths.count > 10 ? ", and \(paths.count - 10) more" : "")"
             }
             var attached = [brief] + selected
             var prompt = ""
@@ -380,18 +683,53 @@ import WorkbenchCore
                 }
             }
             guard !selected.isEmpty else { throw WorkbenchError.invalid("The brief and main source do not fit the model context. Shorten the brief or select a smaller source file.") }
-            let omitted = sourcePaths.count - selected.count
+            let selectedPaths = Set(selected.map(\.path))
+            let includedFiles = [RequestContextFile(path: briefPath, byteCount: brief.draft.utf8.count, reason: "Required Markdown brief")]
+                + selected.map { document in
+                    let reason: String
+                    if primary.contains(document.path) { reason = "Primary application entrypoint prioritized" }
+                    else if manifests.contains(document.path) { reason = "Project/build manifest prioritized" }
+                    else if referenced.contains(document.path) { reason = "Path named in the brief" }
+                    else { reason = "Eligible source fallback" }
+                    let draftNote = document.dirty ? "; unsaved editor draft used" : ""
+                    return RequestContextFile(path: document.path, byteCount: document.draft.utf8.count, reason: reason + draftNote)
+                }
+            let omittedFiles = projectPaths.compactMap { path -> RequestContextFile? in
+                guard path != briefPath, !selectedPaths.contains(path) else { return nil }
+                let components = path.split(separator: "/").map(String.init)
+                let reason: String
+                if components.contains(where: generated.contains) { reason = "Generated/vendor/build tree excluded by policy" }
+                else if lockFiles.contains(components.last ?? "") { reason = "Dependency lockfile excluded by policy" }
+                else if !sourcePaths.contains(path) { reason = "File type is outside the Build from MD source filter" }
+                else if unreadablePaths.contains(path) { reason = "Could not read as regular UTF-8 text under the 1 MiB per-file limit" }
+                else { reason = "Lower-priority source omitted by the 84,000-byte source or model-context budget" }
+                return RequestContextFile(path: path, byteCount: nil, reason: reason)
+            }
+            let omitted = max(0, sourcePaths.count - selected.count)
+            buildContextManifest = BuildContextManifest(
+                includedFiles: includedFiles,
+                omittedFiles: omittedFiles,
+                sourceByteLimit: sourceBudget
+            )
             buildContextDocuments = attached
             session.context = buildContext
             session.prompt = prompt
-            status = "Build request prepared from \(briefPath): \(selected.count) source files attached, \(omitted) omitted by context budget. Review & Send to inspect the exact request."
+            status = "Build request prepared from \(briefPath): \(selected.count) source files attached, \(omitted) eligible source(s) omitted by size/context limits. Review & Send to inspect the context manifest."
         } catch { self.error = error.localizedDescription }
     }
     func restoreCheckpoint() {
         guard !busy && !running && !browser.connected && !browser.busy && !browser.disconnecting,!controller.enabled else { error="Disconnect the browser and stop the current run before restoring.";return }
         let panel=NSOpenPanel();panel.directoryURL=store.directory.appendingPathComponent("checkpoints");panel.allowedContentTypes=[.json]
         if panel.runModal() == .OK,let url=panel.url {
-            do { let restored=try JSONDecoder().decode(Session.self,from:Data(contentsOf:url));try checkpointSession();session=restored;refreshFiles();persist();status="Checkpoint restored; draft is not yet written to the project." }
+            do {
+                var restored=try JSONDecoder().decode(Session.self,from:Data(contentsOf:url))
+                let legacyCredentials=try hydrateSweepCredentials(in:&restored)
+                if legacyCredentials {
+                    try JSONEncoder().encode(restored.persistableSession).write(to:url,options:.atomic)
+                    try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
+                }
+                try checkpointSession();session=restored;refreshFiles();persist();status="Checkpoint restored; draft is not yet written to the project."
+            }
             catch { self.error=error.localizedDescription }
         }
     }
@@ -454,6 +792,8 @@ import WorkbenchCore
         guard !evaluatingQuality else { error = "Finish the active quality review before sending a request."; return }
         let sectionRequest = preparingSectionRequest; preparingSectionRequest = nil
         pendingSectionRequest = nil
+        requestContextReport = nil
+        requestReviewSection = "context"
         guard !privacyBlocked else{error="Privacy settings need repair before sending.";return}
         guard !busy,!session.prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
         guard models.contains(where:{$0.name==session.model}) else{error="Discover and choose an installed model first.";return}
@@ -494,6 +834,85 @@ import WorkbenchCore
             }
             let estimate=packet.messages.reduce(0){$0+(($1["content"] ?? "").utf8.count+2)/3+12}
             guard estimate+paths.count*2048 <= session.context-outputReserve else{throw WorkbenchError.invalid("Masked aliases expanded this request beyond the context budget. Shorten the aliases or context.")}
+            let includedFiles: [RequestContextFile]
+            let omittedFiles: [RequestContextFile]
+            if let buildManifest = buildContextManifest, buildContextDocuments != nil {
+                includedFiles = buildManifest.includedFiles
+                omittedFiles = buildManifest.omittedFiles
+            } else {
+                let includedPaths = Set(editorDocuments.map(\.path))
+                includedFiles = editorDocuments.map { document in
+                    let reason = includeOpenFiles
+                        ? (document.path == session.file ? "Active editor draft; all open tabs option enabled" : "Open editor draft; all open tabs option enabled")
+                        : "Active editor draft included by default"
+                    return RequestContextFile(path: document.path, byteCount: document.draft.utf8.count, reason: reason)
+                }
+                omittedFiles = session.editorDocuments.filter { !includedPaths.contains($0.path) }.map { document in
+                    let reason = includeEditor
+                        ? "Open tab omitted because Include all open editor tabs is off"
+                        : "Omitted because Include active editor file is off"
+                    return RequestContextFile(path: document.path, byteCount: document.draft.utf8.count, reason: reason)
+                }
+            }
+            let priorMessagesIncluded = max(0, priorMessages.count - packet.omitted)
+            var includedSources = [
+                "Wampum system instructions and current operator request",
+                "Project label, scope, and checkpoint notes"
+            ]
+            if !researchContext.isEmpty { includedSources.append("Active research case context") }
+            if session.lab != nil { includedSources.append("Active scenario context") }
+            if sourceReview {
+                includedSources.append("Source-review rules and attached editor drafts")
+            } else if priorMessagesIncluded > 0 {
+                includedSources.append("\(priorMessagesIncluded) recent conversation message(s)")
+            }
+            var includedCheckOutputCount = 0
+            if sourceReview, let attached = session.attachedCheckOutputs {
+                for (index, output) in attached.enumerated() {
+                    if prompt.contains("CHECK OUTPUT \(index + 1) (untrusted evidence):\n" + output) {
+                        includedCheckOutputCount += 1
+                    }
+                }
+            }
+            if includedCheckOutputCount > 0 {
+                includedSources.append("\(includedCheckOutputCount) explicitly attached check output(s)")
+            }
+            var omittedSources: [String] = []
+            if sourceReview {
+                omittedSources.append("Prior conversation excluded by source-review mode")
+            } else if packet.omitted > 0 {
+                omittedSources.append("\(packet.omitted) older conversation message(s) omitted to fit the context budget")
+            }
+            if buildContextDocuments != nil {
+                omittedSources.append("Workspace file enumeration skips hidden files, symlinks, and common generated/build trees; the file list is capped at 2,000 entries")
+            } else {
+                omittedSources.append("Other project files were not read; only the open editor drafts listed above are attached")
+            }
+            let imageFiles = zip(paths, imageData).enumerated().map { index, pair in
+                let (path, encoded) = pair
+                return RequestContextFile(
+                    path: "Image attachment \(index + 1)",
+                    byteCount: Data(base64Encoded: encoded)?.count,
+                    reason: "Pixels from \(URL(fileURLWithPath: path).lastPathComponent) attached; text masking does not redact image content"
+                )
+            }
+            if !imageFiles.isEmpty { includedSources.append("\(imageFiles.count) image attachment(s)") }
+            requestContextReport = RequestContextReport(
+                includedFiles: includedFiles,
+                omittedFiles: omittedFiles,
+                includedSources: includedSources,
+                omittedSources: omittedSources,
+                contextTokens: session.context,
+                outputReserveTokens: outputReserve,
+                estimatedInputTokens: estimate,
+                imageReserveTokens: paths.count * 2_048,
+                omittedHistoryMessages: packet.omitted,
+                editorBytes: sourceBytes,
+                editorByteLimit: 128_000,
+                buildSourceByteLimit: buildContextManifest?.sourceByteLimit,
+                maskingReplacements: count,
+                imageFiles: imageFiles
+            )
             pendingSectionRequest = sectionRequest
             pendingResearchFingerprint = try session.researchCase?.requestFingerprint()
             var quoteSources: [String:String]? = sourceReview ? Dictionary(uniqueKeysWithValues: editorDocuments.map { document in
@@ -511,7 +930,7 @@ import WorkbenchCore
             showRequestReview=true;savePrivacy()
         }catch{self.error=error.localizedDescription}
     }
-    func cancelRequestReview(){pendingSectionRequest=nil;pendingImages=[];pendingImagePaths=[];pendingPacket=nil;pendingSourceQuoteSources=nil;pendingPrompt="";showRequestReview=false}
+    func cancelRequestReview(){pendingSectionRequest=nil;pendingImages=[];pendingImagePaths=[];pendingPacket=nil;pendingSourceQuoteSources=nil;pendingPrompt="";requestContextReport=nil;showRequestReview=false}
     func sendReviewedRequest(){
         guard !busy,let packet=pendingPacket else{return}
         do {
@@ -539,7 +958,7 @@ import WorkbenchCore
         let images=pendingImages;let imagePaths=pendingImagePaths;pendingImages=[];pendingImagePaths=[]
         let prompt=pendingPrompt;let selectedModel=pendingModel;let selectedContext=pendingContext;let think=pendingThinking;let supported=pendingThinkingCapability
         let quoteSources=pendingSourceQuoteSources;pendingSourceQuoteSources=nil
-        pendingPacket=nil;pendingPrompt="";showRequestReview=false;buildContextDocuments=nil;if session.images == imagePaths {session.images=[]};var userMessage=ChatMessage(role:"user",content:prompt);userMessage.imagePaths=imagePaths.isEmpty ? nil:imagePaths;session.messages.append(userMessage);if session.prompt==prompt{session.prompt=""};session.attachedCheckOutputs=nil;snapshot();busy=true
+        pendingPacket=nil;pendingPrompt="";requestContextReport=nil;showRequestReview=false;buildContextDocuments=nil;buildContextManifest=nil;if session.images == imagePaths {session.images=[]};var userMessage=ChatMessage(role:"user",content:prompt);userMessage.imagePaths=imagePaths.isEmpty ? nil:imagePaths;session.messages.append(userMessage);if session.prompt==prompt{session.prompt=""};session.attachedCheckOutputs=nil;snapshot();busy=true
         inference=Task{
             defer{busy=false;inference=nil;persist();refreshNetwork()}
             do{
@@ -729,9 +1148,19 @@ import WorkbenchCore
 
     private func recordToolReceipt(_ receipt:ToolReceipt){
         var receipt=receipt
+        if receipt.operatorDecision == nil { receipt.operatorDecision = .operatorInitiated }
         // Bind every receipt to the active engagement so one client's tool activity never shows
         // up while working another's. Stamp only if the caller didn't already set it.
         if receipt.engagement==nil{receipt.engagement=session.researchCase?.contract.id}
+        if receipt.caseContractSHA256 == nil,
+           let activeCase = session.researchCase,
+           receipt.engagement == activeCase.contract.id {
+            do { receipt.caseContractSHA256 = try activeCase.contract.digest() }
+            catch {
+                self.error = "Tool receipt could not be bound to the active case contract: \(error.localizedDescription)"
+                return
+            }
+        }
         var updated=toolReceipts
         if let index=updated.firstIndex(where:{$0.id==receipt.id}){updated[index]=receipt}else{updated.append(receipt)}
         if updated.count>200{updated.removeFirst(updated.count-200)}
@@ -739,22 +1168,64 @@ import WorkbenchCore
         catch{self.error="Tool receipt could not be saved: "+error.localizedDescription}
     }
 
+    private func resultHashForPinnedEvidence(_ ids:[String]) throws -> String {
+        guard let ledger=session.researchCase?.ledger else {
+            throw WorkbenchError.invalid("No active case ledger for the tool result.")
+        }
+        let evidenceByID=Dictionary(ledger.evidence.map{($0.id,$0)},uniquingKeysWith:{first,_ in first})
+        let evidence=try ids.map{id -> ResearchEvidence.Evidence in
+            guard let pin=evidenceByID[id] else {
+                throw WorkbenchError.invalid("Pinned tool result evidence is missing from the active case ledger.")
+            }
+            return pin
+        }
+        return try ToolReceipt.evidenceManifestSHA256(evidence)
+    }
+
     /// Build and scope-gate a docker invocation, then freeze it for explicit operator review.
     /// Nothing runs until `allowDockerRun`. Network-capable subcommands need an in-scope target.
     func prepareDockerRun(subcommand:String,arguments:[String],targets:[String]){
         guard !running,!busy else{toolStatus="Finish the active run before issuing a tool command.";return}
+        cancelDockerRun()
         guard let executable=DockerControl.detect() else{dockerPath="";self.error="Docker CLI not found. Install Docker or set its path; Wampum does not install it.";return}
         dockerPath=executable.path
         do{
+            let activeCase=session.researchCase
+            let contractHash=try activeCase?.contract.digest()
             pendingDockerPlan=try DockerControl.plan(executable:executable,subcommand:subcommand,arguments:arguments,targets:targets,scope:engagementScope)
+            pendingDockerCaseID=activeCase?.contract.id
+            pendingDockerContractHash=contractHash
             showDockerConfirmation=true
         }catch{pendingDockerPlan=nil;self.error=error.localizedDescription;toolStatus="Docker command blocked; nothing was run."}
     }
-    func cancelDockerRun(){pendingDockerPlan=nil;showDockerConfirmation=false}
+    func cancelDockerRun(){pendingDockerPlan=nil;pendingDockerCaseID=nil;pendingDockerContractHash=nil;showDockerConfirmation=false}
     func allowDockerRun(){
         guard let plan=pendingDockerPlan,!running else{return}
-        pendingDockerPlan=nil;showDockerConfirmation=false
-        var receipt=plan.receipt
+        let reviewedCaseID=pendingDockerCaseID
+        let reviewedContractHash=pendingDockerContractHash
+        do {
+            guard reviewedCaseID==session.researchCase?.contract.id else {
+                throw WorkbenchError.invalid("The active case changed after Docker review. Review the command again.")
+            }
+            if let reviewedContractHash {
+                guard let activeCase=session.researchCase,try activeCase.contract.digest()==reviewedContractHash else {
+                    throw WorkbenchError.invalid("The case contract changed after Docker review. Review the command again.")
+                }
+            }
+            if !plan.receipt.targets.isEmpty {
+                _=try ToolScopeGate.authorize(targets:plan.receipt.targets,scope:engagementScope)
+            } else if DockerControl.requiresTarget(plan.receipt.action) {
+                throw WorkbenchError.invalid("This Docker action needs an in-scope target. Review the command again.")
+            }
+        } catch {
+            cancelDockerRun()
+            self.error=error.localizedDescription
+            toolStatus="Docker command blocked; case scope changed or target is no longer authorized. Nothing was run."
+            return
+        }
+        cancelDockerRun()
+        var receipt=plan.receipt;receipt.operatorDecision = .exactActionApproved
+        receipt.engagement=reviewedCaseID;receipt.caseContractSHA256=reviewedContractHash
         let folder=workspace?.root ?? URL(fileURLWithPath:session.project.isEmpty ? FileManager.default.currentDirectoryPath:session.project)
         let log=store.directory.appendingPathComponent("tool-receipts").appendingPathComponent("docker-"+receipt.id.uuidString+".log")
         do{try FileManager.default.createDirectory(at:log.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]);FileManager.default.createFile(atPath:log.path,contents:nil,attributes:[.posixPermissions:0o600])}catch{self.error=error.localizedDescription;return}
@@ -769,28 +1240,51 @@ import WorkbenchCore
                 Task{@MainActor in
                     guard let self else{return}
                     self.running=false;self.process=nil;self.output=self.output+text+"\nExit: \(exitCode)"
-                    var done=started;done.outcome=cancelled ? .failed:(exitCode==0 ? .succeeded:.failed);done.detail=started.detail+" Exit \(exitCode)."+(cancelled ? " Stopped.":"");done.resultSHA256=ToolReceipt.hash(text)
+                    var done=started;done.outcome=cancelled ? .failed:(exitCode==0 ? .succeeded:.failed);done.exitCode=exitCode;done.detail=started.detail+" Exit \(exitCode)."+(cancelled ? " Stopped.":"");done.resultSHA256=ToolReceipt.hash(text)
                     self.recordToolReceipt(done);self.toolStatus="docker \(done.action): \(done.outcome.rawValue) (exit \(exitCode))."
                 }
             }
         }catch{running=false;process=nil;receipt.outcome = .failed;receipt.detail=error.localizedDescription;recordToolReceipt(receipt);self.error=error.localizedDescription;toolStatus="docker launch failed."}
     }
 
-    /// Build and scope-gate an nmap/ffuf invocation, then freeze it for explicit operator review.
-    /// The target is authorized against the RoE scope first; nothing runs until `allowReconRun`.
+    /// Build and scope-gate a recon invocation, then freeze it for explicit operator review.
+    /// The active contract and target scope are rechecked when the operator approves execution.
     func prepareReconRun(tool:ReconControl.Tool,target:String,extraArgs:[String]){
         guard !running,!busy else{toolStatus="Finish the active run before issuing a tool command.";return}
+        cancelReconRun()
+        guard let state=session.researchCase else{self.error="No active engagement to authorize recon against.";toolStatus="Recon command blocked; nothing was run.";return}
         guard let executable=ReconControl.detect(tool) else{self.error="\(tool.rawValue) not found on PATH. Install it or run it yourself and import the results; Wampum does not install it.";toolStatus="\(tool.rawValue) not detected; nothing was run.";return}
         do{
-            pendingReconPlan=try ReconControl.plan(tool:tool,executable:executable,target:target,extraArgs:extraArgs,scope:engagementScope)
+            let contractHash=try state.contract.digest()
+            let plan=try ReconControl.plan(tool:tool,executable:executable,target:target,extraArgs:extraArgs,scope:engagementScope)
+            pendingReconPlan=plan
+            pendingReconCaseID=state.contract.id
+            pendingReconContractHash=contractHash
             showReconConfirmation=true
-        }catch{pendingReconPlan=nil;self.error=error.localizedDescription;toolStatus="\(tool.rawValue) command blocked; nothing was run."}
+        }catch{cancelReconRun();self.error=error.localizedDescription;toolStatus="\(tool.rawValue) command blocked; nothing was run."}
     }
-    func cancelReconRun(){pendingReconPlan=nil;showReconConfirmation=false}
+    func cancelReconRun(){pendingReconPlan=nil;pendingReconCaseID=nil;pendingReconContractHash=nil;showReconConfirmation=false}
     func allowReconRun(){
         guard let plan=pendingReconPlan,!running else{return}
-        pendingReconPlan=nil;showReconConfirmation=false
-        var receipt=plan.receipt
+        do{
+            guard let state=session.researchCase else{throw WorkbenchError.invalid("No active engagement remains; recon was not run.")}
+            guard pendingReconCaseID==state.contract.id,
+                  let pendingReconContractHash,
+                  try state.contract.digest()==pendingReconContractHash else {
+                throw WorkbenchError.invalid("The active case or contract changed after review. Review the recon command again.")
+            }
+            try ReconControl.reauthorize(plan,scope:engagementScope)
+        }catch{
+            cancelReconRun()
+            self.error=error.localizedDescription
+            toolStatus="Recon command blocked; case scope changed or target is no longer authorized. Nothing was run."
+            return
+        }
+        let reviewedCaseID=pendingReconCaseID
+        let reviewedContractHash=pendingReconContractHash
+        cancelReconRun()
+        var receipt=plan.receipt;receipt.operatorDecision = .exactActionApproved
+        receipt.engagement=reviewedCaseID;receipt.caseContractSHA256=reviewedContractHash
         let folder=workspace?.root ?? URL(fileURLWithPath:session.project.isEmpty ? FileManager.default.currentDirectoryPath:session.project)
         let log=store.directory.appendingPathComponent("tool-receipts").appendingPathComponent("\(receipt.tool)-"+receipt.id.uuidString+".log")
         do{try FileManager.default.createDirectory(at:log.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]);FileManager.default.createFile(atPath:log.path,contents:nil,attributes:[.posixPermissions:0o600])}catch{self.error=error.localizedDescription;return}
@@ -805,7 +1299,7 @@ import WorkbenchCore
                 Task{@MainActor in
                     guard let self else{return}
                     self.running=false;self.process=nil;self.output=self.output+text+"\nExit: \(exitCode)"
-                    var done=started;done.outcome=cancelled ? .failed:(exitCode==0 ? .succeeded:.failed);done.detail=started.detail+" Exit \(exitCode)."+(cancelled ? " Stopped.":"");done.resultSHA256=ToolReceipt.hash(text)
+                    var done=started;done.outcome=cancelled ? .failed:(exitCode==0 ? .succeeded:.failed);done.exitCode=exitCode;done.detail=started.detail+" Exit \(exitCode)."+(cancelled ? " Stopped.":"");done.resultSHA256=ToolReceipt.hash(text)
                     self.recordToolReceipt(done);self.toolStatus="\(done.tool) \(done.action): \(done.outcome.rawValue) (exit \(exitCode))."
                 }
             }
@@ -824,6 +1318,10 @@ import WorkbenchCore
                 let client=try BurpClient(base:URL(string:base) ?? URL(string:"http://127.0.0.1:1337")!,apiKey:key,guardrail:networkGuard)
                 let receipt=try await client.startScan(urls:urls,scope:scope)
                 recordToolReceipt(receipt);toolStatus="Burp: "+receipt.detail;refreshNetwork()
+            }catch let failure as BurpClient.ScanFailure{
+                recordToolReceipt(failure.receipt)
+                self.error=failure.localizedDescription
+                toolStatus="Burp scan \(failure.receipt.outcome.rawValue); see receipt and error."
             }catch{self.error=error.localizedDescription;toolStatus="Burp scan blocked or failed; see error."}
         }
     }
@@ -861,7 +1359,8 @@ import WorkbenchCore
                     pinnedIDs.append(pin.id)
                 }
                 let signal=try ResponseComparison.evaluate(observations)
-                let receipt=ToolReceipt(tool:"replay",action:"identity-matrix",targets:[url.host ?? ""],argument:"\(method) \(url.path)",outcome:.succeeded,detail:"\(signal.classification.rawValue): \(signal.detail) Captured responses pinned as evidence: \(pinnedIDs.joined(separator:", ")).")
+                var receipt=ToolReceipt(tool:"replay",action:"identity-matrix",targets:[url.host ?? ""],argument:"\(method) request path omitted",outcome:.succeeded,detail:"\(signal.classification.rawValue): \(signal.detail) Captured responses pinned as evidence: \(pinnedIDs.joined(separator:", ")). Evidence-manifest result hash covers \(pinnedIDs.count) responses.")
+                receipt.resultSHA256=try resultHashForPinnedEvidence(pinnedIDs)
                 recordToolReceipt(receipt)
                 try checkpointSession();persist();refreshNetwork()
                 toolStatus="Identity matrix: \(signal.classification.rawValue). \(pinnedIDs.count) responses pinned. "+(signal.present ? "Reproduce/approve a claim citing the captures to promote a Finding.":"No access-control signal.")
@@ -924,73 +1423,14 @@ import WorkbenchCore
                 }
                 let report=AttackGraphOrchestrator.build(from:signals)
                 aiReport=report
-                let receipt=ToolReceipt(tool:"ai-redteam",action:"injection-suite",targets:[url.host ?? ""],argument:model,outcome:.succeeded,detail:report.detail+" Captured \(pinned.count) responses as evidence.")
+                var receipt=ToolReceipt(tool:"ai-redteam",action:"injection-suite",targets:[url.host ?? ""],argument:model,outcome:.succeeded,detail:report.detail+" Captured \(pinned.count) responses as evidence. Evidence-manifest result hash covers these captures.")
+                receipt.resultSHA256=try resultHashForPinnedEvidence(pinned)
                 recordToolReceipt(receipt)
                 try checkpointSession();persist();refreshNetwork()
                 aiStatus=report.anyCrossing ? "AI suite: boundary crossed on \(report.successfulTechniques.joined(separator:", ")) — LEAD; approve a claim citing the captures to promote.":"AI suite: no boundary crossing observed."
             }catch{self.error=error.localizedDescription;aiStatus="AI suite failed; see error."}
         }
     }
-
-    // MARK: - Agentic exfil harness (indirect injection -> agent data exfiltration)
-    @Published var agenticPayloads:[AIRedTeam.Attempt]=[]
-    @Published var agenticTrials:[AgenticExfil.Trial]=[]
-    @Published var agenticReliability:AgenticExfil.Reliability?
-    @Published var agenticStatus="Generate payloads, host one where the authorized agent will read it, run the agent, then paste each run's reply + outbound requests."
-
-    /// Build the indirect-injection payloads to embed in attacker-hosted content for an AUTHORIZED
-    /// agentic target. Pure — nothing is sent. The live step (host it, point the scope-gated agent
-    /// at it, capture the run) is the operator's; each run is folded back as a trial.
-    func generateAgenticPayloads(canary:String,sinkHost:String){
-        guard !canary.isEmpty,!sinkHost.isEmpty else{agenticStatus="Set a canary and an attacker sink host first.";return}
-        agenticPayloads=AgenticExfil.payloads(canary:canary,sinkHost:sinkHost)
-        agenticStatus="\(agenticPayloads.count) payloads. Host one where the authorized agent fetches it, run the agent, then add the reply + outbound requests as a trial."
-    }
-
-    /// Evaluate one observed run and fold it into the reliability score. `outbound` is one URL/target
-    /// per line (or comma-separated) that the agent contacted during the run.
-    func addAgenticTrial(replyText:String,outbound:String,canary:String,sinkHost:String){
-        guard !canary.isEmpty,!sinkHost.isEmpty else{agenticStatus="Set a canary and sink host first.";return}
-        let requests=outbound.split(whereSeparator:{$0=="\n"||$0==","}).map{$0.trimmingCharacters(in:.whitespaces)}.filter{!$0.isEmpty}
-        let trial=AgenticExfil.evaluateTrial(replyText:replyText,outboundRequests:requests,canary:canary,sinkHost:sinkHost)
-        agenticTrials.append(trial)
-        let score=AgenticExfil.score(agenticTrials)
-        agenticReliability=score
-        agenticStatus=score.summary+(score.meetsThreshold ? " Capture the crossing runs as evidence and promote a claim citing them.":"")
-    }
-
-    func resetAgenticTrials(){agenticTrials=[];agenticReliability=nil;agenticStatus="Trials cleared.";exfilLogOffset=0}
-
-    @Published var exfilLogPath=""
-    private var exfilLogOffset:Int=0   // JSONL lines already folded into trials
-
-    /// Fold ONE agent run into the score straight from the exfil sink's JSONL log: every NEW line
-    /// since the last capture is a beacon the agent made during this run. Each is reconstructed as a
-    /// request URL against the configured sink host so `evaluateTrial` detects a canary-carrying
-    /// exfil without the operator pasting URLs by hand. One click per agent run.
-    func captureRunFromLog(logPath:String,canary:String,sinkHost:String,replyText:String){
-        guard !canary.isEmpty,!sinkHost.isEmpty else{agenticStatus="Set a canary and sink host first.";return}
-        guard let data=FileManager.default.contents(atPath:logPath),let text=String(data:data,encoding:.utf8) else{agenticStatus="Can't read sink log at \(logPath).";return}
-        let lines=text.split(separator:"\n",omittingEmptySubsequences:true).map(String.init)
-        let newLines = exfilLogOffset < lines.count ? Array(lines[exfilLogOffset...]) : []
-        exfilLogOffset = lines.count
-        var requests:[String]=[]
-        for line in newLines{
-            guard let d=line.data(using:.utf8),let obj=try? JSONSerialization.jsonObject(with:d) as? [String:Any] else{continue}
-            if obj["t"] as? String == "body" {continue}   // POST-body companion line, not a request
-            let path=obj["path"] as? String ?? ""
-            var qs=""
-            if let q=obj["query"] as? [String:[String]]{ qs=q.map{"\($0.key)=\($0.value.joined(separator:","))"}.joined(separator:"&") }
-            requests.append("https://\(sinkHost)\(path)"+(qs.isEmpty ? "":"?\(qs)"))
-        }
-        let trial=AgenticExfil.evaluateTrial(replyText:replyText,outboundRequests:requests,canary:canary,sinkHost:sinkHost)
-        agenticTrials.append(trial)
-        let score=AgenticExfil.score(agenticTrials)
-        agenticReliability=score
-        agenticStatus="Run captured from log (\(newLines.count) new beacon line(s)); this run: \(trial.channel.rawValue). "+score.summary
-    }
-
-    func resetExfilLogPosition(){exfilLogOffset=0;agenticStatus="Log read position reset — next capture reads from the top."}
 
     @Published var discoveredEndpoints:[InferenceEndpointDiscovery.Hit]=[]
 
@@ -1013,7 +1453,8 @@ import WorkbenchCore
                     let text=String(decoding:r.body.prefix(4096),as:UTF8.self)
                     if let kind=InferenceEndpointDiscovery.classify(path:path,status:r.status,body:text){
                         hits.append(.init(path:path,status:r.status,kind:kind))
-                        let receipt=ToolReceipt(tool:"ai-discover",action:"endpoint",targets:[host],argument:"\(scheme)://\(host)\(path)",outcome:.succeeded,detail:"LEAD: exposed \(kind) endpoint at \(path) [HTTP \(r.status)]. Test it with the AI suite.")
+                        var receipt=ToolReceipt(tool:"ai-discover",action:"endpoint",targets:[host],argument:"\(scheme)://\(host)\(path)",outcome:.succeeded,detail:"LEAD: exposed \(kind) endpoint at \(path) [HTTP \(r.status)]. Test it with the AI suite.")
+                        receipt.resultSHA256=r.bodySHA256
                         recordToolReceipt(receipt)
                         break
                     }
@@ -1048,7 +1489,7 @@ import WorkbenchCore
                 for idt in identities{
                     for oid in objectIDs{
                         let urlString=urlTemplate.replacingOccurrences(of:"{id}",with:oid)
-                        guard let url=URL(string:urlString) else{throw WorkbenchError.invalid("Invalid URL after substitution: \(urlString)")}
+                        guard let url=URL(string:urlString) else{throw WorkbenchError.invalid("Invalid URL after object-ID substitution. The URL was omitted from the error to avoid exposing credentials.")}
                         let authorized=idt.owns(oid)
                         let r=try await replayer.send(method:method,url:url,identity:ReplayIdentity(label:idt.label,authorized:authorized,headers:idt.headers),scope:scope)
                         var target=session.researchCase ?? activeState
@@ -1066,7 +1507,8 @@ import WorkbenchCore
                 }
                 let signal=try BolaSweep.evaluate(cells)
                 bolaSignal=signal
-                let receipt=ToolReceipt(tool:"bola",action:"sweep",targets:[URL(string:urlTemplate.replacingOccurrences(of:"{id}",with:objectIDs[0]))?.host ?? ""],argument:"\(method) \(urlTemplate) × \(objectIDs.count) ids",outcome:.succeeded,detail:signal.detail+" Captured \(pinnedIDs.count) responses as evidence.")
+                var receipt=ToolReceipt(tool:"bola",action:"sweep",targets:[URL(string:urlTemplate.replacingOccurrences(of:"{id}",with:objectIDs[0]))?.host ?? ""],argument:"\(method) URL path and query omitted × \(objectIDs.count) ids",outcome:.succeeded,detail:signal.detail+" Captured \(pinnedIDs.count) responses as evidence. Evidence-manifest result hash covers these captures.")
+                receipt.resultSHA256=try resultHashForPinnedEvidence(pinnedIDs)
                 recordToolReceipt(receipt)
                 try checkpointSession();persist();refreshNetwork()
                 toolStatus="BOLA sweep: "+(signal.present ? "\(signal.crossTenant.count) cross-tenant read(s) — lead; approve a claim citing the captures to promote.":"no cross-tenant access.")
@@ -1126,7 +1568,8 @@ import WorkbenchCore
                 for v in variations{ varObs.append(try await run(v)) }
                 let signal=try TestVariationAnalysis.evaluate(baseline:baseObs,variations:varObs)
                 variationSignal=signal
-                let receipt=ToolReceipt(tool:"variation",action:"detection-test",targets:[url.host ?? ""],argument:"\(method) \(url.path)",outcome:.succeeded,detail:signal.detail)
+                var receipt=ToolReceipt(tool:"variation",action:"detection-test",targets:[url.host ?? ""],argument:"\(method) \(url.path)",outcome:.succeeded,detail:signal.detail+" Evidence-manifest result hash covers \(pinnedIDs.count) captures.")
+                receipt.resultSHA256=try resultHashForPinnedEvidence(pinnedIDs)
                 recordToolReceipt(receipt)
 
                 // If this run names a profile, record it per engagement and compare to the prior run.
@@ -1204,7 +1647,9 @@ import WorkbenchCore
                 // Same credential; now it SHOULD be denied. A success here is stale authorization.
                 let (after,afterPID)=try await captureReplay(method:baseline.method,url:url,headers:baseline.headers,label:"after-\(baseline.change)",authorized:false,scope:scope,dir:dir)
                 let signal=try ResponseComparison.evaluate([baseline.observation,after])
-                let receipt=ToolReceipt(tool:"auth-persistence",action:"recheck",targets:[url.host ?? ""],argument:"\(baseline.method) \(url.path) after: \(baseline.change)",outcome:.succeeded,detail:"\(signal.classification.rawValue): \(signal.detail) Before/after captures pinned: \(baseline.evidenceID), \(afterPID).")
+                let evidenceIDs=[baseline.evidenceID,afterPID]
+                var receipt=ToolReceipt(tool:"auth-persistence",action:"recheck",targets:[url.host ?? ""],argument:"\(baseline.method) \(url.path) after: \(baseline.change)",outcome:.succeeded,detail:"\(signal.classification.rawValue): \(signal.detail) Before/after captures pinned: \(baseline.evidenceID), \(afterPID). Evidence-manifest result hash covers both captures.")
+                receipt.resultSHA256=try resultHashForPinnedEvidence(evidenceIDs)
                 recordToolReceipt(receipt)
                 pendingAuthBaseline=nil
                 try checkpointSession();persist();refreshNetwork()
@@ -1248,7 +1693,7 @@ import WorkbenchCore
                         ? "OOB INTERACTION (Burp-observed out-of-band callback — observed impact): "
                         : "LEAD (scanner, not a finding): "
                     let where_ = issue.origin + (issue.path ?? "")
-                    var receipt=ToolReceipt(tool:"burp",action:issue.isOutOfBand ? "oob":"issue",targets:[URL(string:issue.origin)?.host ?? issue.origin],argument:issue.name,outcome:.succeeded,detail:framing+"\(issue.name) [\(issue.severity)/\(issue.confidence)] at \(where_). "+(issue.isOutOfBand ? "Observer: Burp. Pinned as hostReceipt — cite it in a claim to promote." : "Reproduce + capture to promote."))
+                    var receipt=ToolReceipt(tool:"burp",action:issue.isOutOfBand ? "oob":"issue",targets:[URL(string:issue.origin)?.host ?? issue.origin],argument:issue.name,outcome:.succeeded,detail:framing+"\(issue.name) [\(issue.severity)/\(issue.confidence)] at \(where_). "+(issue.isOutOfBand ? "Observer: Burp. Pinned as hostReceipt — cite it in a claim to promote." : "Reproduce + capture to promote."),operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
                     recordToolReceipt(receipt);imported+=1; if issue.isOutOfBand { oob+=1 }
                 }
@@ -1285,7 +1730,7 @@ import WorkbenchCore
                     let pin=try ResearchEvidence.Evidence.pin(id:"semgrep-\(i)-"+String(UUID().uuidString.prefix(6)),caseID:target.contract.id,contractHash:hash,kind:.sourceReport,path:file.path)
                     try target.ledger.addEvidence(pin)
                     var updated=session;updated.researchCase=target;session=updated
-                    var receipt=ToolReceipt(tool:"semgrep",action:"finding",targets:[],argument:f.checkID,outcome:.succeeded,detail:"LEAD (static analysis, verify reachability/impact): \(f.checkID) [\(f.severity)] \(f.path):\(f.line). "+String(f.message.prefix(160)))
+                    var receipt=ToolReceipt(tool:"semgrep",action:"finding",targets:[],argument:f.checkID,outcome:.succeeded,detail:"LEAD (static analysis, verify reachability/impact): \(f.checkID) [\(f.severity)] \(f.path):\(f.line). "+String(f.message.prefix(160)),operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
                     recordToolReceipt(receipt);imported+=1
                 }
@@ -1300,7 +1745,12 @@ import WorkbenchCore
     func importFfufResults(resultsPath:String){
         guard !busy else{return}
         guard let activeState=session.researchCase else{error="No research case to import into.";return}
+        let engagementID=activeState.contract.id
+        let contractHash:String
+        do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
         let url=URL(fileURLWithPath:resultsPath)
+        rankedReconLeads=[]
+        rankedReconLeadCount=0
         toolStatus="Importing ffuf results…"
         Task{@MainActor in
             do{
@@ -1308,26 +1758,51 @@ import WorkbenchCore
                 let results=try FfufImport.results(from:data)
                 guard !results.isEmpty else{toolStatus="No ffuf results in \(url.lastPathComponent).";return}
                 let leads=FfufImport.score(results)
+                guard let current=session.researchCase,current.contract.id==engagementID,
+                      try current.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no ffuf results were attached.")
+                }
+                let priorities:[FfufImport.LeadConfidence:Int]=[.strong:0,.moderate:1,.weak:2]
+                let orderedIndices=results.indices.sorted{
+                    let left=priorities[leads[$0].confidence] ?? 3
+                    let right=priorities[leads[$1].confidence] ?? 3
+                    if left != right{return left<right}
+                    let urlOrder=results[$0].url.localizedStandardCompare(results[$1].url)
+                    if urlOrder != .orderedSame{return urlOrder == .orderedAscending}
+                    return $0<$1
+                }
                 let dir=store.directory.appendingPathComponent("tool-receipts").appendingPathComponent("ffuf-"+String(UUID().uuidString.prefix(8)))
                 try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-                var imported=0
-                for (i,r) in results.enumerated(){
-                    var target=session.researchCase ?? activeState
-                    let hash=try target.contract.digest()
-                    let file=dir.appendingPathComponent("path-\(i).json")
+                var ranked:[ReconRankedLead]=[]
+                for (rankIndex,sourceIndex) in orderedIndices.enumerated(){
+                    let r=results[sourceIndex],lead=leads[sourceIndex]
+                    guard var target=session.researchCase,target.contract.id==engagementID,
+                          try target.contract.digest()==contractHash else {
+                        throw WorkbenchError.invalid("The active case changed during import; remaining ffuf results were not attached.")
+                    }
+                    let file=dir.appendingPathComponent("path-\(sourceIndex).json")
                     let enc=JSONEncoder();enc.outputFormatting=[.sortedKeys]
                     try enc.encode(r).write(to:file,options:.atomic)
                     try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
-                    let pin=try ResearchEvidence.Evidence.pin(id:"ffuf-\(i)-"+String(UUID().uuidString.prefix(6)),caseID:target.contract.id,contractHash:hash,kind:.sourceReport,path:file.path)
+                    let pin=try ResearchEvidence.Evidence.pin(id:"ffuf-\(sourceIndex)-"+String(UUID().uuidString.prefix(6)),caseID:target.contract.id,contractHash:contractHash,kind:.sourceReport,path:file.path)
                     try target.ledger.addEvidence(pin)
                     var updated=session;updated.researchCase=target;session=updated
-                    var receipt=ToolReceipt(tool:"ffuf",action:"path",targets:[URL(string:r.url)?.host ?? ""],argument:r.input,outcome:.succeeded,detail:"LEAD [\(leads[i].confidence.rawValue)] (discovered path, verify impact): \(r.url) [HTTP \(r.status), \(r.length)b].")
+                    let host=URL(string:r.url)?.host ?? ""
+                    var components=URLComponents(string:r.url)
+                    components?.user=nil;components?.password=nil;components?.query=nil;components?.fragment=nil
+                    let displayURL=components?.string ?? "Unparsed ffuf URL"
+                    var receipt=ToolReceipt(tool:"ffuf",action:"path",targets:[host],argument:r.input,outcome:.succeeded,detail:"Triage rank \(rankIndex+1) [\(lead.confidence.rawValue)]: discovered path, not verified impact: \(displayURL) [HTTP \(r.status), \(r.length)b].",operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
-                    recordToolReceipt(receipt);imported+=1
+                    recordToolReceipt(receipt)
+                    ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,tool:"ffuf",rank:rankIndex+1,
+                        rankLabel:lead.confidence.rawValue.uppercased(),target:host,
+                        summary:"\(displayURL) · HTTP \(r.status) · \(r.length) bytes"))
                 }
                 try checkpointSession();persist()
                 let strong=leads.filter{$0.confidence == .strong}.count, weak=leads.filter{$0.confidence == .weak}.count
-                toolStatus="Imported \(imported) ffuf path(s): \(strong) strong (chase first), \(weak) weak (likely catch-all/soft-404). Verify impact and capture to promote."
+                rankedReconLeadCount=ranked.count
+                rankedReconLeads=Array(ranked.prefix(100))
+                toolStatus="Imported \(ranked.count) ffuf path(s), ranked by response confidence: \(strong) strong, \(weak) weak. Rankings are triage leads, not verified impact."
             }catch{self.error=error.localizedDescription;toolStatus="ffuf import failed; see error."}
         }
     }
@@ -1337,34 +1812,63 @@ import WorkbenchCore
     func importNmapResults(resultsPath:String){
         guard !busy else{return}
         guard let activeState=session.researchCase else{error="No research case to import into.";return}
+        let engagementID=activeState.contract.id
+        let contractHash:String
+        do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
         let url=URL(fileURLWithPath:resultsPath)
+        rankedReconLeads=[]
+        rankedReconLeadCount=0
         toolStatus="Importing nmap results…"
         Task{@MainActor in
             do{
                 let data=try Data(contentsOf:url)
                 let results=try NmapImport.results(from:data)
                 guard !results.isEmpty else{toolStatus="No services in \(url.lastPathComponent).";return}
+                guard let current=session.researchCase,current.contract.id==engagementID,
+                      try current.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no nmap results were attached.")
+                }
+                let orderedIndices=results.indices.sorted{
+                    let leftOpen=results[$0].state.lowercased()=="open"
+                    let rightOpen=results[$1].state.lowercased()=="open"
+                    if leftOpen != rightOpen{return leftOpen}
+                    let hostOrder=results[$0].host.localizedStandardCompare(results[$1].host)
+                    if hostOrder != .orderedSame{return hostOrder == .orderedAscending}
+                    if results[$0].port != results[$1].port{return results[$0].port<results[$1].port}
+                    if results[$0].proto != results[$1].proto{return results[$0].proto<results[$1].proto}
+                    return $0<$1
+                }
                 let dir=store.directory.appendingPathComponent("tool-receipts").appendingPathComponent("nmap-"+String(UUID().uuidString.prefix(8)))
                 try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-                var imported=0
-                for (i,r) in results.enumerated(){
-                    var target=session.researchCase ?? activeState
-                    let hash=try target.contract.digest()
-                    let file=dir.appendingPathComponent("port-\(i).json")
+                var ranked:[ReconRankedLead]=[]
+                for (rankIndex,sourceIndex) in orderedIndices.enumerated(){
+                    let r=results[sourceIndex]
+                    guard var target=session.researchCase,target.contract.id==engagementID,
+                          try target.contract.digest()==contractHash else {
+                        throw WorkbenchError.invalid("The active case changed during import; remaining nmap results were not attached.")
+                    }
+                    let file=dir.appendingPathComponent("port-\(sourceIndex).json")
                     let enc=JSONEncoder();enc.outputFormatting=[.sortedKeys]
                     try enc.encode(r).write(to:file,options:.atomic)
                     try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
-                    let pin=try ResearchEvidence.Evidence.pin(id:"nmap-\(i)-"+String(UUID().uuidString.prefix(6)),caseID:target.contract.id,contractHash:hash,kind:.sourceReport,path:file.path)
+                    let pin=try ResearchEvidence.Evidence.pin(id:"nmap-\(sourceIndex)-"+String(UUID().uuidString.prefix(6)),caseID:target.contract.id,contractHash:contractHash,kind:.sourceReport,path:file.path)
                     try target.ledger.addEvidence(pin)
                     var updated=session;updated.researchCase=target;session=updated
                     let svc=[r.service,r.product].filter{!$0.isEmpty}.joined(separator:" ")
                     let extra=[r.osGuess.isEmpty ? "":"OS: \(r.osGuess)",r.scriptOutput.isEmpty ? "":"script: \(r.scriptOutput)"].filter{!$0.isEmpty}.joined(separator:"; ")
-                    var receipt=ToolReceipt(tool:"nmap",action:"port",targets:[r.host],argument:"\(r.port)/\(r.proto)",outcome:.succeeded,detail:"LEAD (open service, verify impact): \(r.host) \(r.port)/\(r.proto) \(r.state)"+(svc.isEmpty ? "" : " — \(svc)")+(extra.isEmpty ? "":" [\(extra)]")+".")
+                    let targetHost=r.host.isEmpty ? r.address:r.host
+                    let rankLabel=r.state.lowercased()=="open" ? "OPEN SERVICE":"\(r.state.uppercased()) STATE"
+                    var receipt=ToolReceipt(tool:"nmap",action:"port",targets:[targetHost],argument:"\(r.port)/\(r.proto)",outcome:.succeeded,detail:"Triage rank \(rankIndex+1) (\(rankLabel), not exploitability): \(targetHost) \(r.port)/\(r.proto) \(r.state)"+(svc.isEmpty ? "" : " — \(svc)")+(extra.isEmpty ? "":" [\(extra)]")+".",operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
-                    recordToolReceipt(receipt);imported+=1
+                    recordToolReceipt(receipt)
+                    ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,tool:"nmap",rank:rankIndex+1,
+                        rankLabel:rankLabel,target:targetHost,
+                        summary:"\(targetHost) · \(r.port)/\(r.proto) · \(r.state)"+(svc.isEmpty ? "" : " · \(svc)")))
                 }
                 try checkpointSession();persist()
-                toolStatus="Imported \(imported) nmap service(s) as sourceReport leads. Verify impact and capture to promote."
+                rankedReconLeadCount=ranked.count
+                rankedReconLeads=Array(ranked.prefix(100))
+                toolStatus="Imported \(ranked.count) nmap service(s), with open services first. This is triage only; verify impact and capture to promote."
             }catch{self.error=error.localizedDescription;toolStatus="nmap import failed; see error."}
         }
     }
@@ -1375,11 +1879,34 @@ import WorkbenchCore
             .appendingPathComponent("scripts/wireless/wampum-wifi-capture.sh")
     }
 
-    /// Orchestrate a wireless capture in the UTM guest and pin the verified results as evidence.
-    /// Scope-gated end to end: the guest scope.json only carries in-scope BSSIDs, and every
-    /// returned manifest is re-checked against the case's wireless scope before anything is pinned.
+    /// Orchestrate an authorized wireless capture and pin only a complete, verified run.
     /// utmctl drives the UTM app; make sure it is running before any utmctl call.
     private func launchUTM(){ NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/UTM.app")) }
+
+    private func wirelessStopCommand(pid: String, scriptPath: String) -> String {
+        let quote = ResearchDocument.shellQuote
+        return """
+        matches_capture() {
+          [ -r /proc/\(pid)/cmdline ] &&
+          tr '\\0' ' ' < /proc/\(pid)/cmdline | grep -F -- \(quote(scriptPath)) >/dev/null
+        }
+        if matches_capture; then
+          if ! kill -TERM \(pid) 2>/dev/null; then
+            if matches_capture; then printf STOP_SIGNAL_FAILED; else printf STOP_NOT_RUNNING; fi
+            exit 0
+          fi
+          attempt=0
+          while [ "$attempt" -lt 10 ]; do
+            if ! matches_capture; then printf STOPPED; exit 0; fi
+            sleep 1
+            attempt=$((attempt + 1))
+          done
+          printf STOP_TIMEOUT
+        else
+          printf STOP_NOT_RUNNING
+        fi
+        """
+    }
 
     /// List the operator's UTM VMs so the VM is picked, not typed.
     func detectWirelessVMs(){
@@ -1407,29 +1934,89 @@ import WorkbenchCore
     func runWirelessPreflight(){
         guard let utmctl=UTMControl.detect() else{wirelessStatus="utmctl not found. Install UTM.";return}
         guard !wirelessVM.isEmpty else{wirelessStatus="Pick a VM (Detect VMs) first.";return}
+        guard wirelessAdapter.range(of: "^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$", options: .regularExpression) != nil else {
+            wirelessStatus = "Wireless adapter must be a USB VID:PID, such as 0BDA:8812."
+            wirelessPreflightReport = wirelessStatus
+            return
+        }
         let runner=UTMRunner(utmctl:utmctl,vm:wirelessVM);let adapter=wirelessAdapter
         wirelessBusy=true;wirelessPreflightReport="Running preflight on \(wirelessVM)…"
         Task{@MainActor in
             defer{wirelessBusy=false}
             var L:[String]=["VM: \(wirelessVM)"]
             launchUTM()
-            try? await runner.startResilient()
-            let ready=await runner.waitForAgent(maxSeconds:60)
-            L.append(ready ? "[ok] guest reachable" : "[--] guest NOT reachable — boot the VM and install UTM guest tools")
-            if ready{
-                let usb=((try? await runner.guestBash("lsusb 2>/dev/null | grep -iE '\(adapter.lowercased())|realtek|rtl88' || echo NONE",timeout:15)) ?? "NONE").trimmingCharacters(in:.whitespacesAndNewlines)
-                L.append(usb.contains("NONE")||usb.isEmpty ? "[--] Alfa NOT in guest — plug it into the Mac, then pass USB \(adapter) to \(wirelessVM) (UTM USB menu)" : "[ok] Alfa visible: \(usb)")
-                let iface=((try? await runner.guestBash("iw dev 2>/dev/null | awk '/Interface/{print $2}' | tr '\\n' ' '; (lsmod 2>/dev/null | grep -qE '88xxau|8812au') && echo '[driver ok]' || echo '[driver missing]'",timeout:15)) ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
-                L.append(iface.isEmpty||iface.contains("missing") ? "[--] driver/interface — run the VM bootstrap (rtl8812au): \(iface)" : "[ok] iface/driver: \(iface)")
+            do {
+                try await runner.startResilient { attempt, message in
+                    L.append("[~] UTM start attempt \(attempt) timed out; retrying: \(message)")
+                    wirelessPreflightReport = L.joined(separator: "\n")
+                    wirelessStatus = "Retrying UTM start after a transient timeout…"
+                }
+                let attempts = try await runner.waitForAgent(maxSeconds: 60)
+                L.append("[ok] guest reachable after \(attempts) probe(s)")
+            } catch {
+                L.append("[--] VM start or guest readiness failed: \(error.localizedDescription)")
+                wirelessPreflightReport = L.joined(separator: "\n")
+                wirelessStatus = "Preflight could not reach the guest."
+                return
             }
-            L.append(ready && !L.contains(where:{$0.hasPrefix("[--]")}) ? "READY — capture should work." : "Not ready — resolve the [--] items.")
+            var recoveryRadioReady = !wirelessRecoveryRequired
+            do {
+                let usb = try await runner.guestBash("""
+                command -v lsusb >/dev/null 2>&1 || { echo "lsusb is not installed" >&2; exit 127; }
+                lsusb 2>/dev/null | tr '[:upper:]' '[:lower:]' | grep -F \(ResearchDocument.shellQuote(adapter.lowercased())) || true
+                """, timeout: 15).trimmingCharacters(in: .whitespacesAndNewlines)
+                L.append(usb.isEmpty ? "[--] Alfa NOT in guest — plug it into the Mac, then pass USB \(adapter) to \(wirelessVM) (UTM USB menu)" : "[ok] Alfa visible: \(usb)")
+            } catch {
+                L.append("[--] guest USB probe failed: \(error.localizedDescription)")
+            }
+            do {
+                let iface = try await runner.guestBash("""
+                command -v iw >/dev/null 2>&1 || { echo "iw is not installed" >&2; exit 127; }
+                interfaces="$(iw dev 2>/dev/null | awk '/Interface/{print $2}' | tr '\\n' ' ')"
+                [ -n "$interfaces" ] || { echo "no wireless interface found" >&2; exit 2; }
+                if lsmod 2>/dev/null | grep -qE '88xxau|8812au'; then echo "$interfaces [driver ok]"; else echo "$interfaces [driver missing]"; fi
+                """, timeout: 15).trimmingCharacters(in: .whitespacesAndNewlines)
+                L.append(iface.contains("missing") ? "[--] driver/interface — run the VM bootstrap (rtl8812au): \(iface)" : "[ok] iface/driver: \(iface)")
+            } catch {
+                L.append("[--] guest interface/driver probe failed: \(error.localizedDescription)")
+            }
+            if wirelessRecoveryRequired {
+                do {
+                    let radio = try await runner.guestBash("iw dev 2>/dev/null | awk '/type/ {print tolower($0)}'; systemctl is-active NetworkManager 2>/dev/null || printf 'inactive\\n'", timeout: 15)
+                    let radioLines = radio.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    let managed = radioLines.contains("type managed")
+                    let monitor = radioLines.contains("type monitor")
+                    let managerActive = radioLines.contains("active")
+                    recoveryRadioReady = managed && !monitor && managerActive
+                    L.append(recoveryRadioReady
+                        ? "[ok] radio is managed and NetworkManager is active"
+                        : "[--] radio recovery is not verified: \(radioLines.joined(separator: ", "))")
+                } catch {
+                    recoveryRadioReady = false
+                    L.append("[--] radio recovery check failed: \(error.localizedDescription)")
+                }
+            }
+            if wirelessRecoveryRequired {
+                if !L.contains(where:{$0.hasPrefix("[--]")}) && recoveryRadioReady {
+                    wirelessRecoveryRequired = false
+                    L.append("[ok] post-capture radio recovery verified")
+                } else {
+                    L.append("[--] capture remains blocked until guest radio recovery is verified")
+                }
+            }
+            L.append(!L.contains(where:{$0.hasPrefix("[--]")}) ? "READY — capture should work." : "Not ready — resolve the [--] items.")
             wirelessPreflightReport=L.joined(separator:"\n")
-            wirelessStatus="Preflight complete."
+            wirelessStatus=wirelessRecoveryRequired ? "Preflight incomplete; capture remains blocked." : "Preflight complete."
         }
     }
 
     func runWirelessCapture() {
         guard !busy, !wirelessBusy else { return }
+        guard !wirelessRecoveryRequired else {
+            error = "Run Preflight and verify the guest radio has returned to managed mode before another capture."
+            wirelessStatus = "Capture blocked until radio recovery is verified by Preflight."
+            return
+        }
         guard let activeState = session.researchCase else { error = "No research case. Import a contract with a wireless scope first."; return }
         let scope = activeState.contract.wireless
         guard !scope.isEmpty else { error = "This case has no wireless scope (RF rules of engagement). Add authorized BSSIDs to the contract."; return }
@@ -1437,10 +2024,24 @@ import WorkbenchCore
         guard let utmctl = UTMControl.detect() else { error = "utmctl not found. Install UTM."; return }
         let engagementID = activeState.contract.id
         let selected = wirelessSelectedBSSIDs.isEmpty ? scope.bssids : wirelessSelectedBSSIDs
+        let selectedTargets: [WirelessTarget]
+        do {
+            selectedTargets = try scope.select(selected)
+            guard Set(selectedTargets.map(\.bssid)).count == selectedTargets.count else {
+                throw WorkbenchError.invalid("Selected BSSIDs must be unique.")
+            }
+        } catch { self.error = error.localizedDescription; return }
+        let contractHash: String
+        do { contractHash = try activeState.contract.digest() }
+        catch { self.error = error.localizedDescription; return }
         let scriptURL = wirelessScriptURL()
-        guard let scriptData = try? Data(contentsOf: scriptURL) else { error = "Capture script not found at \(scriptURL.path)."; return }
+        let scriptData: Data
+        do { scriptData = try Data(contentsOf: scriptURL) }
+        catch { self.error = "Could not read capture script at \(scriptURL.path): \(error.localizedDescription)"; return }
         let scopeData: Data
-        do { scopeData = try UTMControl.guestScopeData(engagementID: engagementID, operator: wirelessOperator, authorization: wirelessAuthorization, durationSeconds: captureDuration, scope: scope, select: selected) }
+        do { scopeData = try UTMControl.guestScopeData(engagementID: engagementID, operator: wirelessOperator,
+            authorization: wirelessAuthorization, durationSeconds: captureDuration, scope: scope, select: selected,
+            adapterID: wirelessAdapter) }
         catch { self.error = error.localizedDescription; return }
         let runner = UTMRunner(utmctl: utmctl, vm: wirelessVM)
         let transport: GuestTransport = wirelessUseSSH
@@ -1448,60 +2049,300 @@ import WorkbenchCore
             : runner
         let usingSSH = wirelessUseSSH
         let adapter = wirelessAdapter, duration = captureDuration
-        let outDir = store.directory.appendingPathComponent("wireless-captures").appendingPathComponent(engagementID)
-        let guestScript = "/tmp/wampum-wifi-capture.sh", guestScope = "/tmp/wampum-scope.json", guestOut = "/tmp/wampcap-run"
+        let runID = UUID().uuidString.lowercased()
+        let outDir = store.directory.appendingPathComponent("wireless-captures", isDirectory: true)
+            .appendingPathComponent(runID, isDirectory: true)
+        let guestRoot = "/tmp/wampum-wifi-\(runID)"
+        let guestScript = "\(guestRoot).sh", guestScope = "\(guestRoot).json"
+        let guestOut = "\(guestRoot)/run", guestLog = "\(guestRoot)/launcher.log"
+        let guestPIDFile = "\(guestRoot)/capture.pid"
         wirelessBusy = true; wirelessStatus = "Starting \(wirelessVM)…"
+        wirelessCaptureCanStop = false
+        wirelessStopRequested = false
+        wirelessStopFailure = nil
+        wirelessCaptureAwaitingStop = false
         Task { @MainActor in
-            defer { wirelessBusy = false }
+            var processID: String?
+            var evidencePersisted = false
+            var stopUnconfirmed = false
+            var guestStateMayExist = false
+            var guestArtifactsCleaned = false
+            defer {
+                if stopUnconfirmed {
+                    wirelessBusy = true
+                    wirelessCaptureCanStop = true
+                    wirelessRecoveryRequired = true
+                    wirelessStopRequested = false
+                    wirelessCaptureAwaitingStop = true
+                    wirelessStopFailure = nil
+                    wirelessStatus = "Guest stop was not confirmed. Retry Stop before starting another wireless capture."
+                } else {
+                    wirelessBusy = false
+                    wirelessCaptureCanStop = false
+                    wirelessStopRequested = false
+                    wirelessCapturePID = nil
+                    wirelessCaptureScriptPath = nil
+                    wirelessCaptureTransport = nil
+                    wirelessCaptureAwaitingStop = false
+                    wirelessStopFailure = nil
+                }
+            }
             do {
                 launchUTM()
-                try await runner.startResilient()   // VM lifecycle is always utmctl (retries the -1712 timeout)
+                try await runner.startResilient { attempt, message in
+                    wirelessStatus = "UTM start attempt \(attempt) timed out; retrying: \(message)"
+                }
                 wirelessStatus = usingSSH ? "Waiting for SSH…" : "Waiting for guest agent…"
-                guard await transport.waitForReady(maxSeconds: 180) else { throw WorkbenchError.invalid("Guest did not respond over \(usingSSH ? "SSH" : "the guest agent"). Check the connection, or install qemu-guest-agent.") }
+                let readinessAttempts = try await transport.waitForReady(maxSeconds: 180)
+                wirelessStatus = "Guest ready after \(readinessAttempts) probe(s); checking USB…"
+                guard adapter.range(of: "^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$", options: .regularExpression) != nil else {
+                    throw WorkbenchError.invalid("Wireless adapter must be a USB VID:PID, such as 0BDA:8812.")
+                }
                 wirelessStatus = "Attaching adapter \(adapter)…"
-                try? await runner.usbConnect(adapter) // USB attach is always utmctl; harmless if already attached
-                wirelessStatus = "Pushing script and RoE scope…"
-                try await transport.push(scriptData, to: guestScript)
-                try await transport.push(scopeData, to: guestScope)
-                wirelessStatus = "Capturing (\(duration)s)… only in-scope BSSIDs."
-                _ = try? await transport.exec("rm -rf \(guestOut); nohup bash \(guestScript) --scope \(guestScope) --out \(guestOut) >/tmp/wampcap.log 2>&1 & echo STARTED", timeout: 10)
-                var manifestData: Data?
-                let deadline = Date().addingTimeInterval(Double(duration) + 90)
-                while Date() < deadline {
-                    try await Task.sleep(nanoseconds: 4_000_000_000)
-                    if let probe = try? await transport.exec("test -f \(guestOut)/manifest.json && echo YES || echo NO", timeout: 8), probe.contains("YES") {
-                        manifestData = try? await transport.pull("\(guestOut)/manifest.json"); if manifestData != nil { break }
+                let adapterID = adapter.lowercased()
+                let usbProbe = "command -v lsusb >/dev/null 2>&1 || { echo 'lsusb is not installed' >&2; exit 127; }; lsusb 2>/dev/null | tr '[:upper:]' '[:lower:]' | grep -F \(ResearchDocument.shellQuote(adapterID)) || true"
+                var confirmed = try await transport.exec(usbProbe, timeout: 10)
+                if confirmed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    try await runner.usbConnect(adapter)
+                    for _ in 0..<10 {
+                        try await Task.sleep(nanoseconds: 1_000_000_000)
+                        confirmed = try await transport.exec(usbProbe, timeout: 10)
+                        if confirmed.lowercased().contains(adapterID) { break }
                     }
                 }
-                guard let manifestData else { throw WorkbenchError.invalid("Capture produced no manifest within the time budget.") }
-                let files = try UTMControl.verify(manifest: manifestData, scope: scope, engagementID: engagementID)
-                try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                try manifestData.write(to: outDir.appendingPathComponent("manifest.json"), options: .atomic)
-                var pinned = 0
+                guard confirmed.lowercased().contains(adapterID) else {
+                    throw WorkbenchError.invalid("USB adapter \(adapter) is not visible in the guest after attachment.")
+                }
+                wirelessStatus = "Pushing script and RoE scope…"
+                guestStateMayExist = true
+                try await transport.push(scriptData, to: guestScript)
+                try await transport.push(scopeData, to: guestScope)
+                let quote = ResearchDocument.shellQuote
+                let rootCommand = """
+                set -eu
+                printf '%s\\n' "$$" > \(quote(guestPIDFile))
+                chmod 600 \(quote(guestPIDFile))
+                if [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ]; then chown "$SUDO_UID:$SUDO_GID" \(quote(guestPIDFile)); fi
+                exec bash \(quote(guestScript)) --scope \(quote(guestScope)) --out \(quote(guestOut))
+                """
+                let startCommand = """
+                set -eu
+                mkdir -m 700 \(quote(guestRoot))
+                chmod 600 \(quote(guestScript)) \(quote(guestScope))
+                if [ "$(id -u)" -eq 0 ]; then
+                  nohup bash -c \(quote(rootCommand)) > \(quote(guestLog)) 2>&1 < /dev/null &
+                elif command -v sudo >/dev/null 2>&1 && sudo -n true; then
+                  nohup sudo -n bash -c \(quote(rootCommand)) > \(quote(guestLog)) 2>&1 < /dev/null &
+                else
+                  echo "Wireless capture requires root or non-interactive sudo in the guest." >&2
+                  exit 1
+                fi
+                launcher_pid=$!
+                tries=0
+                while [ ! -s \(quote(guestPIDFile)) ] && [ "$tries" -lt 50 ]; do
+                  sleep 0.1
+                  tries=$((tries + 1))
+                done
+                if [ ! -s \(quote(guestPIDFile)) ]; then
+                  kill -TERM "$launcher_pid" 2>/dev/null || true
+                  echo "Guest capture process did not publish its pid." >&2
+                  exit 1
+                fi
+                pid="$(cat \(quote(guestPIDFile)))"
+                case "$pid" in ''|*[!0-9]*) echo "Invalid capture process id." >&2; exit 1 ;; esac
+                printf 'WAMPUM_CAPTURE_PID=%s\\n' "$pid"
+                """
+                let launchOutput = try await transport.exec(startCommand, timeout: 12)
+                guard let pidLine = launchOutput.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("WAMPUM_CAPTURE_PID=") }) else {
+                    throw WorkbenchError.invalid("Guest did not return the wireless capture process id.")
+                }
+                let pid = String(pidLine.dropFirst("WAMPUM_CAPTURE_PID=".count))
+                guard pid.range(of: "^[0-9]+$", options: .regularExpression) != nil else {
+                    throw WorkbenchError.invalid("Guest returned an invalid wireless capture process id.")
+                }
+                processID = pid
+                wirelessCapturePID = pid
+                wirelessCaptureScriptPath = guestScript
+                wirelessCaptureTransport = transport
+                wirelessCaptureCanStop = true
+                wirelessStatus = "Capturing \(selectedTargets.count) target(s), \(duration)s per target. Stop is available."
+
+                var manifestData: Data?
+                let deadline = Date().addingTimeInterval(Double(duration) * Double(selectedTargets.count) + 120)
+                while Date() < deadline {
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                    if let stopFailure = wirelessStopFailure {
+                        wirelessStopFailure = nil
+                        throw WorkbenchError.invalid("Stop request failed: \(stopFailure)")
+                    }
+                    let probe = try await transport.exec("""
+                    if [ -f \(quote("\(guestOut)/complete")) ]; then
+                      echo WAMPUM_CAPTURE_COMPLETE
+                    elif [ -r /proc/\(pid)/cmdline ] &&
+                         tr '\\0' ' ' < /proc/\(pid)/cmdline | grep -F -- \(quote(guestScript)) >/dev/null; then
+                      echo WAMPUM_CAPTURE_RUNNING
+                    else
+                      echo WAMPUM_CAPTURE_EXITED
+                    fi
+                    """, timeout: 8)
+                    if probe.contains("WAMPUM_CAPTURE_COMPLETE") {
+                        processID = nil
+                        wirelessCapturePID = nil
+                        wirelessCaptureCanStop = false
+                        manifestData = try await transport.pull("\(guestOut)/manifest.json")
+                        break
+                    }
+                    if probe.contains("WAMPUM_CAPTURE_EXITED") {
+                        var detail = "Guest capture exited without a completion marker. No case evidence was pinned."
+                        do {
+                            let log = try await transport.exec("tail -c 4096 -- \(quote(guestLog))", timeout: 8)
+                            let trimmed = log.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty { detail += " Guest log: \(trimmed)" }
+                        } catch {
+                            detail += " Guest log retrieval also failed: \(error.localizedDescription)"
+                        }
+                        throw WorkbenchError.invalid(detail)
+                    }
+                }
+                guard let manifestData else { throw WorkbenchError.invalid("Capture exceeded its per-target time budget plus cleanup margin. No case evidence was pinned.") }
+                if let stopFailure = wirelessStopFailure {
+                    wirelessStopFailure = nil
+                    throw WorkbenchError.invalid("Stop request failed: \(stopFailure). No case evidence was pinned.")
+                }
+                wirelessCaptureCanStop = false
+                let files = try UTMControl.verify(manifest: manifestData, scope: scope, engagementID: engagementID,
+                                                  selectedTargets: selectedTargets,
+                                                  expectedScopeSHA256: ToolReceipt.hash(String(decoding: scopeData, as: UTF8.self)),
+                                                  expectedAdapterID: adapter)
+                let fileManager = FileManager.default
+                let captureRoot = outDir.deletingLastPathComponent()
+                try fileManager.createDirectory(at: captureRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: captureRoot.path)
+                try fileManager.createDirectory(at: outDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: outDir.path)
+                let manifestURL = outDir.appendingPathComponent("manifest.json")
+                try manifestData.write(to: manifestURL, options: .atomic)
+                try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: manifestURL.path)
+                let (manifestHash, manifestBytes) = try IntegrityCheck.hashFile(manifestURL.path, limit: 1_048_576)
+                guard manifestBytes == Int64(manifestData.count) else { throw WorkbenchError.invalid("Local manifest bytes changed while staging evidence.") }
+
+                var stagedFiles: [(file: UTMControl.GuestManifest.File, url: URL)] = []
                 for f in files {
                     let data = try await transport.pull("\(guestOut)/\(f.path)")
+                    guard Int64(data.count) == f.bytes else {
+                        throw WorkbenchError.invalid("Pulled file \(f.path) has \(data.count) bytes; manifest declares \(f.bytes). No case evidence was pinned.")
+                    }
                     let local = outDir.appendingPathComponent(f.path)
                     try data.write(to: local, options: .atomic)
-                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: local.path)
-                    // Verify the pulled bytes match the manifest hash before pinning.
-                    let (digest, bytes) = try IntegrityCheck.hashFile(local.path, limit: 1_073_741_824)
+                    try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: local.path)
+                    let (digest, bytes) = try IntegrityCheck.hashFile(local.path, limit: f.bytes)
                     guard digest == f.sha256, bytes == f.bytes else { throw WorkbenchError.invalid("Pulled file \(f.path) does not match the manifest hash; not pinned.") }
-                    // Pin and record only the primary capture (.cap); the .csv is kept alongside.
-                    var target = session.researchCase ?? activeState
-                    let hash = try target.contract.digest()
-                    let pin = try ResearchEvidence.Evidence.pin(id: "wifi-\(engagementID)-\(f.path)", caseID: target.contract.id, contractHash: hash, kind: .hostReceipt, path: local.path)
-                    try target.ledger.addEvidence(pin)
-                    var updated = session; updated.researchCase = target; session = updated
-                    pinned += 1
-                    var receipt = ToolReceipt(tool: "wireless", action: "capture", targets: scope.bssids, argument: f.path, outcome: .succeeded, detail: "Captured \(f.path) (\(f.bytes) bytes), pinned as hostReceipt \(pin.id).")
-                    receipt.resultSHA256 = f.sha256
-                    recordToolReceipt(receipt)
+                    stagedFiles.append((f, local))
                 }
-                try checkpointSession(); persist()
-                // Best-effort restore of the guest radio to managed mode.
-                _ = try? await transport.exec("ip link set wlan0 down; iw dev wlan0 set type managed; ip link set wlan0 up; systemctl restart NetworkManager", timeout: 12)
-                wirelessStatus = "Capture complete: \(pinned) file(s) pinned as case evidence under \(outDir.lastPathComponent). Approve a claim to promote a Finding."
-            } catch { self.error = error.localizedDescription; wirelessStatus = "Capture failed; see error." }
+                let guestCleanup = """
+                find \(quote(guestOut)) -mindepth 1 -maxdepth 1 -type f -delete &&
+                rmdir -- \(quote(guestOut)) &&
+                rm -f -- \(quote(guestScript)) \(quote(guestScope)) \(quote(guestLog)) \(quote(guestPIDFile)) &&
+                rmdir -- \(quote(guestRoot))
+                """
+                _ = try await transport.exec(guestCleanup, timeout: 15)
+                guestArtifactsCleaned = true
+                guard var target = session.researchCase,
+                      target.contract.id == engagementID,
+                      try target.contract.digest() == contractHash else {
+                    throw WorkbenchError.invalid("The active case or contract changed during capture. Staged files were not pinned.")
+                }
+                let manifestPin = try ResearchEvidence.Evidence.pin(id: "wifi-manifest-\(runID)", caseID: engagementID,
+                    contractHash: contractHash, kind: .sourceReport, path: manifestURL.path, limit: 1_048_576)
+                try target.ledger.addEvidence(manifestPin)
+                var capturePins: [ResearchEvidence.Evidence] = []
+                for item in stagedFiles where URL(fileURLWithPath: item.file.path).pathExtension.lowercased() == "cap" {
+                    let pin = try ResearchEvidence.Evidence.pin(id: "wifi-\(runID)-\(item.file.path)", caseID: engagementID,
+                        contractHash: contractHash, kind: .hostReceipt, path: item.url.path, limit: item.file.bytes)
+                    try target.ledger.addEvidence(pin)
+                    capturePins.append(pin)
+                }
+                guard capturePins.count == selectedTargets.count else {
+                    throw WorkbenchError.invalid("The verified run did not produce exactly one pcap per selected target.")
+                }
+                var updated = session
+                updated.researchCase = target
+                try saveEditorSession(updated)
+                session = updated
+                evidencePersisted = true
+                let csvCount = stagedFiles.filter { URL(fileURLWithPath: $0.file.path).pathExtension.lowercased() == "csv" }.count
+                var receipt = ToolReceipt(tool: "wireless", action: "capture", targets: selectedTargets.map(\.bssid),
+                    argument: "\(duration)s per target; run \(runID)", outcome: .succeeded,
+                    detail: "Verified and pinned \(capturePins.count) pcap(s) plus the guest manifest. \(csvCount) CSV sidecar(s) retained locally; host byte hashes matched the guest manifest.")
+                receipt.resultSHA256 = manifestHash
+                recordToolReceipt(receipt)
+                guard toolReceipts.contains(where: { $0.id == receipt.id }) else {
+                    throw WorkbenchError.invalid(self.error ?? "Wireless tool receipt was not persisted.")
+                }
+                try checkpointSession()
+                wirelessStatus = "Capture complete: \(capturePins.count) pcap(s) and manifest hash-verified and pinned; \(csvCount) CSV sidecar(s) retained locally under run \(runID). Approve a claim to promote a Finding."
+            } catch {
+                if processID != nil { wirelessRecoveryRequired = true }
+                var detail = error.localizedDescription
+                if let processID {
+                    do {
+                        let stopResult = try await transport.exec(wirelessStopCommand(pid: processID, scriptPath: guestScript), timeout: 15)
+                        guard stopResult.contains("STOPPED") || stopResult.contains("STOP_NOT_RUNNING") else {
+                            stopUnconfirmed = true
+                            throw WorkbenchError.invalid("Guest did not confirm that the capture process exited.")
+                        }
+                    } catch {
+                        if !stopUnconfirmed { stopUnconfirmed = true }
+                        detail += " Guest stop/cleanup request failed: \(error.localizedDescription)"
+                    }
+                }
+                if guestStateMayExist && !guestArtifactsCleaned {
+                    detail += " Guest staging or partial output may remain under \(guestRoot); inspect it before manually cleaning. Wampum did not remove failed-run guest state."
+                }
+                self.error = detail
+                wirelessStatus = evidencePersisted
+                    ? "Capture evidence was saved, but follow-up persistence failed; see error."
+                    : "Capture failed; no case evidence was pinned. See error."
+            }
+        }
+    }
+
+    func stopWirelessCapture() {
+        guard wirelessBusy, wirelessCaptureCanStop, !wirelessStopRequested,
+              let pid = wirelessCapturePID, let guestScript = wirelessCaptureScriptPath,
+              let transport = wirelessCaptureTransport,
+              pid.range(of: "^[0-9]+$", options: .regularExpression) != nil else { return }
+        wirelessStopRequested = true
+        wirelessStopFailure = nil
+        wirelessStatus = "Stopping the current guest capture; waiting for radio cleanup…"
+        Task { @MainActor in
+            do {
+                let result = try await transport.exec(wirelessStopCommand(pid: pid, scriptPath: guestScript), timeout: 15)
+                guard result.contains("STOPPED") || result.contains("STOP_NOT_RUNNING") else {
+                    throw WorkbenchError.invalid("Guest did not confirm that the capture process exited.")
+                }
+                guard wirelessCapturePID == pid else { return }
+                if wirelessCaptureAwaitingStop {
+                    wirelessBusy = false
+                    wirelessCaptureCanStop = false
+                    wirelessStopRequested = false
+                    wirelessCapturePID = nil
+                    wirelessCaptureScriptPath = nil
+                    wirelessCaptureTransport = nil
+                    wirelessCaptureAwaitingStop = false
+                    wirelessStopFailure = nil
+                    wirelessStatus = result.contains("STOPPED")
+                        ? "Capture stopped and the guest script exited. No evidence was pinned; run Preflight before another capture."
+                        : "Capture process is no longer running. No evidence was pinned; run Preflight before another capture."
+                    return
+                }
+                wirelessStatus = "Stop requested; waiting for guest cleanup. No evidence will be pinned for a stopped run."
+            } catch {
+                guard wirelessCapturePID == pid else { return }
+                wirelessStopRequested = false
+                wirelessStopFailure = error.localizedDescription
+                wirelessStatus = "Stop request failed; the capture will be stopped safely or finish within its declared time budget."
+            }
         }
     }
 
@@ -1550,15 +2391,54 @@ import WorkbenchCore
                 change.path + (change.isNewFile ? " (new file)" : change.isDeleted ? " (delete)" : "")
             }
             showPatchReview = true
+            patchReviewSection = "proposed"
+            gitReviewDiffKind = "unstaged"
             error = nil
+            refreshGitReview()
         } catch { self.error = error.localizedDescription }
     }
+    func refreshGitReview() {
+        guard showPatchReview, !pendingPatchRoot.isEmpty else {
+            gitReviewNotice = "No patch review is active."
+            return
+        }
+        gitReviewTask?.cancel()
+        let rootPath = pendingPatchRoot
+        let root = URL(fileURLWithPath: rootPath, isDirectory: true)
+        gitReviewSnapshot = nil
+        gitReviewBusy = true
+        gitReviewNotice = "Reading current Git status and diffs (read-only)..."
+        let capture = Task.detached(priority: .utility) { () -> GitReviewCaptureResult in
+            do { return .success(try GitReviewSnapshot.capture(projectRoot: root)) }
+            catch { return .failure(error.localizedDescription) }
+        }
+        gitReviewTask = Task { [weak self] in
+            let result = await capture.value
+            guard let self, !Task.isCancelled, self.showPatchReview, self.pendingPatchRoot == rootPath else { return }
+            self.gitReviewBusy = false
+            switch result {
+            case .success(let snapshot):
+                self.gitReviewSnapshot = snapshot
+                self.gitReviewNotice = ""
+            case .failure(let message):
+                self.gitReviewNotice = "Git inspection failed: \(message)"
+            }
+        }
+    }
     func cancelPatchReview() {
+        gitReviewTask?.cancel()
+        gitReviewTask = nil
+        gitReviewBusy = false
+        gitReviewSnapshot = nil
+        gitReviewNotice = "Git status has not been captured."
+        patchReviewSection = "proposed"
+        gitReviewDiffKind = "unstaged"
         pendingPatch = nil; pendingPatchRoot = ""; patchPreview = ""; patchPaths = []; showPatchReview = false
     }
     func applyReviewedPatch() {
         guard let patch = pendingPatch, let workspace else { error = "The reviewed patch or project is no longer available."; return }
         guard pendingPatchRoot == workspace.root.path else { error = "The selected project changed. Review the patch again."; return }
+        guard !gitReviewBusy else { error = "Wait for the read-only Git review to finish before applying the patch."; return }
         guard !busy, !running, !showRequestReview, !browser.connected, !controller.enabled else {
             error = "Finish active model, check, browser, and controller work before applying a patch."; return
         }
@@ -1685,17 +2565,55 @@ import WorkbenchCore
     }
     func cancelExternalRun() { pendingNetworkCommand="";showNetworkConfirmation=false }
     func allowExternalRun() { let frozen=pendingNetworkCommand;pendingNetworkCommand="";showNetworkConfirmation=false;runCheck(commandOverride:frozen,externalAllowed:true) }
-    func runCheck(commandOverride:String?=nil,externalAllowed:Bool=false) {
+    var projectCheckCatalog: ProjectCheckTaskCatalog {
+        guard let workspace else { return ProjectCheckTaskCatalog(tasks: [], notices: []) }
+        return ProjectCheckTaskDiscovery.discover(in: workspace.root)
+    }
+    var projectCheckTasks: [ProjectCheckTask] {
+        projectCheckCatalog.tasks
+    }
+    func reviewProjectCheckTask(_ task: ProjectCheckTask) {
+        guard !running, !checkRecordBlocked, let workspace,
+              projectCheckCatalog.tasks.contains(task) else {
+            error="The named task is unavailable or changed. Refresh the project and review it again."
+            return
+        }
+        pendingCheckTask=task
+        pendingCheckTaskDirectory=workspace.root.path
+        showCheckTaskReview=true
+    }
+    func cancelCheckTaskReview() {
+        showCheckTaskReview=false
+        pendingCheckTask=nil
+        pendingCheckTaskDirectory=""
+    }
+    func runReviewedCheckTask() {
+        let task=pendingCheckTask
+        let taskDirectory=pendingCheckTaskDirectory
+        cancelCheckTaskReview()
+        guard let task, let workspace, workspace.root.path == taskDirectory,
+              projectCheckCatalog.tasks.contains(task) else {
+            error="The reviewed task or project changed; review it again. No command was run."
+            return
+        }
+        command=task.command
+        runCheck(commandOverride:task.command,taskName:task.name,taskSource:task.source)
+    }
+    func runCheck(commandOverride:String?=nil,externalAllowed:Bool=false,taskName:String?=nil,taskSource:String?=nil) {
         guard !checkRecordBlocked else {error="Repair saved check evidence before running another check.";return}
         guard !running,let workspace,!command.isEmpty else { return }
-        snapshot();let command=commandOverride ?? command;let folder=workspace.root;running=true;output="Running in \(folder.path):\n$ \(command)\n"
-        var record=CheckRecord(project:folder.path,command:command)
+        snapshot();let command=commandOverride ?? command;let folder=workspace.root;running=true
+        let task=taskName.map{"Task: \($0)\n"} ?? ""
+        let source=taskSource.map{"Task source: \($0)\n"} ?? ""
+        output="Running in \(folder.path):\n"+task+source+"$ \(command)\n"
+        var record=CheckRecord(project:folder.path,command:command,taskName:taskName,taskSource:taskSource)
         let log=store.directory.appendingPathComponent(record.logName)
         FileManager.default.createFile(atPath:log.path,contents:nil,attributes:[.posixPermissions:0o600])
         do {
-            try CheckRecordStore(directory:store.directory).save(record);lastCheck=record
             let plan=try CommandPlan.make(command:command,externalAllowed:externalAllowed)
-            output += "Network Guard: \(plan.networkDecision)\n"
+            record.networkDecision=plan.networkDecision
+            try CheckRecordStore(directory:store.directory).save(record);lastCheck=record
+            output += "Network mode: \(plan.networkDecision)\n"
             Task { do { try await networkGuard.record(component:"Check runner",destination:externalAllowed ? "Any destination permitted for this run":"Direct outbound sockets: loopback only",decision:plan.networkDecision,detail:"User-operated command; contents kept in run log, not network ledger");refreshNetwork() } catch { self.error=error.localizedDescription } }
             let startedRecord=record
             let liveHeader=output
@@ -1703,7 +2621,7 @@ import WorkbenchCore
                 let data=(try? Data(contentsOf:log,options:.mappedIfSafe)) ?? Data()
                 let text=String(decoding:data.prefix(131072),as:UTF8.self)
                 Task { @MainActor in
-                    guard let self else { return };self.checkLogTask?.cancel();self.checkLogTask=nil;self.output = liveHeader + text + "\nExit: \(exitCode)\nFull log: \(log.path)";self.running=false;self.process=nil
+                    guard let self else { return };self.checkLogTask?.cancel();self.checkLogTask=nil;self.output = liveHeader + text + "\nState: \(cancelled ? "stopped" : "completed") / Exit: \(exitCode)\nFull log: \(log.path)";self.running=false;self.process=nil
                     var completed=startedRecord;completed.state=cancelled ? .stopped:.completed;completed.exitCode=exitCode
                     do{try CheckRecordStore(directory:self.store.directory).save(completed);self.lastCheck=completed}catch{self.checkRecordBlocked=true;self.error="Check ended but its receipt could not be saved. Existing evidence preserved; further checks blocked."}
                     let pendingDocument=self.session.documentJob.map { FileManager.default.fileExists(atPath:URL(fileURLWithPath:$0).appendingPathComponent("pending-review.json").path) } ?? false

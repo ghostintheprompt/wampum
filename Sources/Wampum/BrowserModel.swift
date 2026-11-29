@@ -56,6 +56,8 @@ import WorkbenchCore
     static let allowed:Set<String>=["browser_navigate","browser_snapshot","browser_click","browser_type","browser_press_key","browser_select_option","browser_wait_for","browser_navigate_back","browser_console_messages","browser_network_requests"]
     init(directory:URL,guardrail:NetworkGuard){self.directory=directory;self.guardrail=guardrail;detect();loadReceipts()}
     func detect(){
+        serverPath=""
+        nodePath=""
         let home=FileManager.default.homeDirectoryForCurrentUser
         let cache=home.appendingPathComponent(".npm/_npx")
         let roots=(try? FileManager.default.contentsOfDirectory(at:cache,includingPropertiesForKeys:nil)) ?? []

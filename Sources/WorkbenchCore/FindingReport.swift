@@ -16,6 +16,7 @@ import Foundation
 public enum FindingReport {
     public struct ReceiptRef: Codable, Sendable, Equatable {
         public let id: String
+        public let kind: ResearchEvidence.Kind
         public let sha256: String
         public let bytes: Int64
         public let file: String   // basename only; the full path stays in the ledger
@@ -32,7 +33,9 @@ public enum FindingReport {
     public struct Excluded: Codable, Sendable, Equatable {
         public let factID: String
         public let title: String
+        public let meaning: String?
         public let blockers: [String]
+        public let evidenceKinds: [ResearchEvidence.Kind]
     }
 
     public struct Report: Codable, Sendable, Equatable {
@@ -51,6 +54,20 @@ public enum FindingReport {
         return trimmed.count > 100 ? String(trimmed.prefix(99)) + "…" : trimmed
     }
 
+    private static func evidenceLabel(_ kind: ResearchEvidence.Kind) -> String {
+        switch kind {
+        case .hostReceipt: "hostReceipt (local capture record; not authenticated execution provenance)"
+        case .sourceReport: "sourceReport (imported tool output or scanner lead)"
+        case .operatorNote: "operatorNote (operator-supplied)"
+        case .modelProposal: "modelProposal (model-generated)"
+        }
+    }
+
+    private static func uniqueKinds(_ evidence: [ResearchEvidence.Evidence]) -> [ResearchEvidence.Kind] {
+        var seen = Set<ResearchEvidence.Kind>()
+        return evidence.map(\.kind).filter { seen.insert($0).inserted }
+    }
+
     public static func generate(ledger: ResearchEvidence.Ledger, caseID: String, contractHash: String,
                                 program: String? = nil, now: Date = Date()) throws -> Report {
         let evidenceIndex = Dictionary(ledger.evidence.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -62,13 +79,15 @@ public enum FindingReport {
             if verdict.isFinding {
                 let receipts = verdict.backingEvidenceIDs.compactMap { id -> ReceiptRef? in
                     guard let ev = evidenceIndex[id] else { return nil }
-                    return ReceiptRef(id: ev.id, sha256: ev.sha256, bytes: ev.bytes,
+                    return ReceiptRef(id: ev.id, kind: ev.kind, sha256: ev.sha256, bytes: ev.bytes,
                                       file: URL(fileURLWithPath: ev.path).lastPathComponent)
                 }
                 findings.append(Entry(factID: fact.id, title: title(fact.content), claim: fact.content,
                                       meaning: fact.meaning.rawValue, receipts: receipts))
             } else {
-                excluded.append(Excluded(factID: fact.id, title: title(fact.content), blockers: verdict.blockers))
+                let cited = fact.evidenceIDs.compactMap { evidenceIndex[$0] }
+                excluded.append(Excluded(factID: fact.id, title: title(fact.content), meaning: fact.meaning.rawValue,
+                                         blockers: verdict.blockers, evidenceKinds: uniqueKinds(cited)))
             }
         }
 
@@ -86,6 +105,7 @@ public enum FindingReport {
         out += "verified byte-for-byte on disk at generation time, and whose claim text passed FindingGate. "
         out += "Severity, weakness classification, reproduction and impact are operator-filled — Wampum does "
         out += "not assert them. Hashes identify the exact evidence; the full paths stay in the case ledger.\n\n"
+        out += "Provenance limit: these are local records. A hash confirms bytes, not who captured, supplied, or executed them; same-account records are not authenticated.\n\n"
 
         if findings.isEmpty {
             out += "## No promoted findings\n\n"
@@ -101,9 +121,9 @@ public enum FindingReport {
                 // report section — the claim is operator-reviewed text, not report structure.
                 let quoted = f.claim.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
                 out += "### Approved claim\n\n\(quoted)\n\n"
-                out += "### Evidence (captured, hashed, verified on disk)\n\n"
+                out += "### Evidence (host receipts; bytes verified on disk, execution provenance not authenticated)\n\n"
                 for r in f.receipts {
-                    out += "- `\(r.id)` — `\(r.file)` — sha256 `\(r.sha256)` (\(r.bytes) bytes)\n"
+                    out += "- `\(r.id)` — \(evidenceLabel(r.kind)) — `\(r.file)` — sha256 `\(r.sha256)` (\(r.bytes) bytes)\n"
                 }
                 out += "\n### Reproduction\n\n_operator to document from the evidence above._\n\n"
                 out += "### Impact\n\n_operator to state; not asserted by the tool._\n\n---\n\n"
@@ -114,7 +134,10 @@ public enum FindingReport {
             out += "## Excluded (did not meet the Finding bar)\n\n"
             out += "Listed for transparency — not reported to the program. Each is a Hypothesis with its blockers.\n\n"
             for e in excluded {
+                let sources = e.evidenceKinds.isEmpty ? "none" : e.evidenceKinds.map(evidenceLabel).joined(separator: "; ")
                 out += "- `\(e.factID)` — \(e.title)\n"
+                out += "    - Claim meaning: \(e.meaning ?? "unknown/unrecorded")\n"
+                out += "    - Evidence types cited: \(sources)\n"
                 for b in e.blockers { out += "    - \(b)\n" }
             }
             out += "\n"

@@ -1,0 +1,104 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Debug WampumQuality",
+            "target": "WampumQuality",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug WampumQuality"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Release WampumQuality",
+            "target": "WampumQuality",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release WampumQuality"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Debug WampumDocument",
+            "target": "WampumDocument",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug WampumDocument"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Release WampumDocument",
+            "target": "WampumDocument",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release WampumDocument"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Debug Wampum",
+            "target": "Wampum",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug Wampum"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Release Wampum",
+            "target": "Wampum",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release Wampum"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Debug WampumController",
+            "target": "WampumController",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug WampumController"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Release WampumController",
+            "target": "WampumController",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release WampumController"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Debug WampumIntegrity",
+            "target": "WampumIntegrity",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug WampumIntegrity"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Release WampumIntegrity",
+            "target": "WampumIntegrity",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release WampumIntegrity"
+        }
+    ]
+}

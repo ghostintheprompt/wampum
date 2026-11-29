@@ -1,37 +1,51 @@
-# Wampum — November 5, 2026
+# Wampum Punchlist — November 15, 2026
 
-## Focus
+## Product direction
 
-Wampum as a working red-team + defensive tool, audited live against real bug-bounty programs and an operator-owned RF lab. Bounties are the audit harness; the deliverable is a correct, intuitive tool. The earlier Coin Droppa patch-workflow acceptance task is no longer the active focus; the patch/gate path it built remains and is unchanged.
+Keep Wampum's name and identity. Make it easier to use and more capable as a local-first workbench for security research, tool development, and auditing. Improve clarity and reliability without weakening review, scope, or evidence controls.
 
-## Shipped + verified this session
+## Completed — November 15, 2026
 
-- [x] UI: 3 surfaces (Editor/Browser/Tools) + System overflow; Tools panel wrapped in a ScrollView (lower sections were clipped/unreachable); military/terminal palette (gunmetal + gleaming tactical green).
-- [x] FindingGate hardened: blocks the overclaiming disclosure-email path (asserted takeover + broadened severity). Suite green.
-- [x] BOLA/IDOR sweep + identity matrix: confidence tiers (strong = owner-identical bytes; weak = empty/boilerplate 2xx). Validated on passive recon of Klaviyo + Internet Brands.
-- [x] Recon: ffuf lead scoring (soft-404/catch-all demoted); scope-gated subfinder orchestration; SubdomainImport + TakeoverProbe (dangling-CNAME reclaimability classifier). Validated: 25/25 Klaviyo WAF paths + 114 IB danglers correctly weak.
-- [x] Agentic-exfil harness: indirect-injection payloads (zero-click image, tool-send, subdomain/base64), sink-vs-reply detection, >=50% reliability scoring, live-capture from the sink log. Unit-tested.
-- [x] Object-ID sweep identities persist per case (configure once).
-- [x] Wireless: VM auto-detect (utmctl list) + one-click preflight doctor; launch-UTM + resilient start (retries the -1712 AppleEvent timeout). VERIFIED end-to-end on an operator-owned network (IsolaTiberina): monitor mode, 186 real 802.11 frames to a hashed pcap.
-- [x] Kali VM login reset (forgotten pw); README updated accurately; all pushed to origin.
+- [x] Removed the agentic data-exfiltration harness and its payload generator, trial scoring, sink-log reader, tests, and product claims. No disabled stub or simulated replacement remains.
 
-## Open — next session
+## P1 — Make everyday workflows easier and more useful
 
-### Bounties (audit the tool)
-- [ ] OpenAI Safety agentic-exfil (limit-blocked): get accepted on the Bugcrowd Safety program; run S2 (zero-click session exfil) live when ChatGPT Agent access/limit resets. Rig ready in `bug_bounty/openai-safety/` (sink + cloudflared tunnel + inject pages + submission templates).
-- [ ] Klaviyo BOLA (operator creds needed): create 2 test accounts, drop keys + profile IDs into the Object-ID Sweep, run the authenticated cross-tenant sweep. Contract + `sweep_targets.md` ready in `bug_bounty/klaviyo/`.
-- [ ] Prospect younger / lower-competition Bugcrowd programs for no-signup takeover + exposed-surface. Klaviyo + Internet Brands came back clean — mature programs are poor no-signup EV.
+- [x] Break the long Tools page into Recon, Access, AI, Wireless, and Findings categories. Keep engagement scope and tool status visible while switching categories; keep receipts beside the active section.
+- [x] Add a setup/readiness view for local dependencies and integrations. Report presence or absence, check the configured local Ollama endpoint on request, and keep UTM detection/preflight explicit; do not silently install packages, download models, or change global configuration. Dependency checks are presence-only, not comprehensive health checks.
+- [x] Add reviewed Swift Package Build/Test tasks. Show the exact command, working directory, network mode, output, exit status, and stop state; record task and network metadata with the check. Keep generic commands available and external access per-run. These tasks execute project build/test code as the current user.
+- [x] Extend reviewed named checks beyond SwiftPM: discover root `package.json` build/test/lint scripts (using its package-manager declaration or lockfile where present) and root Makefile build/test/lint targets. Revalidate the declaration before execution; preserve exact-command review and local-by-default networking.
+- [x] Improve editor navigation for tool development: line numbers; previous/next search in the active draft; bounded local project text search with clickable line navigation; and lightweight syntax coloring for Swift, Python, JavaScript, shell, JSON, and Markdown. Language-server support and semantic diagnostics remain a separate opt-in follow-up.
+- [x] Show a bounded, read-only Git status plus separate staged and unstaged diffs beside the unapplied proposed patch. Include untracked and ignored paths in status; do not stage, commit, or discard project changes automatically.
+- [x] Make request context easier to understand: show included files, omitted files, size limits, and why content was selected before sending it to the local model. The context-first manifest separates approximate token estimates from exact frozen request text.
+- [x] Review how reusable credentials are stored. Move secrets out of ordinary session JSON where practical, avoid putting them in logs or receipts, and document migration and recovery behavior. BOLA identity headers and URL templates are now Keychain-backed; session, scenario, and checkpoint JSON omit them. Legacy data migrates when loaded, Keychain failures preserve the source file and block persistence, and new BOLA/identity-matrix/Burp receipts omit URL paths and queries. Historical receipts remain unchanged to preserve the evidence chain.
 
-### Tool hardening
-- [ ] Active authenticated HTTP path is still only loopback-proven — a live authenticated run (Klaviyo or an owned target) is the next real validation.
-- [ ] Wire subfinder output -> auto-run TakeoverProbe/SubdomainImport ranking in-app (the chain is coded; the in-app auto-pipeline isn't fully wired).
-- [ ] Run the IsolaTiberina capture through the full in-app wireless flow (import contract -> Run Authorized Wireless Capture -> pcap + manifest pinned as case evidence), not just the direct guest script.
-- [ ] Guest-exec reliability: utmctl exec is intermittently flaky (OSStatus -10004 noise, occasional empty returns); password-write commands (chpasswd/usermod) can jam on a stale /etc/.pwd.lock. If Wampum automates guest admin, add lock-clear + retry.
+## P1 — Complete and harden existing workflows
 
-### UI/UX
-- [ ] Gleam/HUD polish: thin accent borders on panels (framed-console look).
-- [ ] Tools panel is still one long scroll of ~13 sections — sub-tabs (Recon / Access / AI / Wireless / Findings) would finish the navigation fix.
+- [ ] Finish the in-app wireless evidence path from an authorized lab contract through capture, stop, hash, and case-evidence pinning. Validate only on an operator-owned RF lab.
+  - Implemented unique per-run guest/local paths, explicit startup/USB errors, a Stop action, per-target deadlines, exact scope-hash/adapter/target/channel/file checks, and staged hash verification before pinning the manifest and pcaps. An unconfirmed stop blocks new runs until Preflight verifies radio recovery. Offline validation/build results are recorded in STATUS; this item remains open until the current flow is exercised on an operator-owned RF lab.
+- [ ] Improve UTM/guest execution diagnostics and recovery for timeouts, empty results, and stale guest state. Keep retries bounded and visible; do not add automatic guest administration without a separate review.
+  - Implemented a shared bounded process runner, transient-only visible UTM start retries, timed guest-readiness diagnostics, explicit USB/interface probe errors, and failed-run guest-path reporting. No automatic guest administration was added. `swift build` and Swift parsing pass; the targeted XCTest run is blocked because this Command Line Tools installation has no XCTest. UTM is currently off the host to save space; the operator plans to restore it for live validation.
+- [ ] Connect imported recon results to in-app ranking as a reviewable next step, not an unattended external action. Recheck case scope and require operator approval before any target contact.
+  - Implemented a ranked in-app review list for imported FFUF/Nmap leads: FFUF's existing response-confidence score sorts first; Nmap open services sort first without implying exploitability. Imports remain `sourceReport` evidence and do not contact targets. Follow-up rechecks the active case contract and scope, then requires approval of the exact command. Target-list and URL/domain override arguments are rejected. Focused regression tests were added; `swift build`/Swift parsing pass, but XCTest is unavailable in this Command Line Tools installation.
+- [ ] Validate active authenticated HTTP workflows first against loopback fixtures, then—only when available—against an explicitly authorized test environment with non-sensitive test accounts and data. Preserve the distinction between fixture results and live validation.
+  - Existing loopback coverage exercises owner/unauthorized/anonymous BOLA comparison, the app identity matrix, stale-credential checks, evidence promotion, and receipt redaction. Added a RequestReplayer redirect-refusal regression case and changed scope-denial tests to use a loopback-only destination. Swift parsing and `git diff --check` pass, but focused XCTest execution is blocked because this Command Line Tools installation cannot import XCTest. No live authorized HTTP validation was performed; this item remains open.
+- [ ] Keep browser, command-runner, proxy, and model network permissions visibly separate. Test that one component's approval or proxy configuration is not inherited by another.
+  - The UI already distinguishes local-only browser mode from a per-connection external-browser approval, a one-run shell grant, a one-request proxy approval, and local Ollama requests. The proxy uses its own per-request session; both Ollama request paths explicitly clear proxy configuration; local browser mode remains sandboxed to loopback and its owned IPC socket. Added a shared Ollama session-configuration helper and a regression test that a proxy configuration and external command grant do not widen the model, default command, or browser policy. `swift build`, Swift parsing, and `git diff --check` pass; focused XCTest execution remains blocked because this Command Line Tools installation cannot import XCTest, so the item remains open pending test execution.
 
-## Verification boundary (honest)
+## P2 — Improve auditability and trust boundaries
 
-Classifiers (BOLA/identity/recon/takeover) are unit-tested + validated on real passive recon data. Active authenticated HTTP tools are loopback/fixture-proven, not yet driven against a live external target. AI cores tested; the live agentic path is operator-driven and not yet run. Wireless capture is verified live on an operator-owned network. Nothing is reported that the evidence path has not promoted.
+- [ ] Make evidence receipts consistent across tools: record the reviewed action, scope/case binding, tool and version where available, result hash, exit/outcome state, and operator decision without storing secrets unnecessarily.
+  - `ToolReceipt` has structured decision, version, exit-code, and contract-hash fields with legacy decoding. App-recorded receipts bind to the active case contract; Docker/recon freeze the reviewed command and case, record process exit/stdout hashes, and Docker rechecks case and scope at approval. Imported Burp/Semgrep/FFUF/Nmap reports are labeled as imports and hash their pinned source. Network-response workflows now hash canonical manifests of pinned captures; discovery hashes its response body; report/engagement exports hash read-back bytes. Burp transport failures persist an `unknown` outcome receipt, and the Tools list displays receipt metadata. Added manifest, loopback BOLA, cross-case-binding, stale-Docker, and Burp-unknown-outcome regressions. `swift build`, parsing, and `git diff --check` pass, but XCTest cannot run here; tool versions and other failure paths need consistent treatment, and focused tests need execution.
+- [ ] Ensure reports distinguish operator observations, tool output, model assertions, hypotheses, and independently verified results. Require evidence for claims and retain explicit unknown or incomplete states.
+  - Finding reports preserve claim meaning for promoted and excluded claims, list cited evidence kinds/blockers (including no-evidence and `unknown` states), and distinguish host receipts, imported source reports, model proposals, and operator notes. They state that local hashes do not authenticate who captured or executed evidence. Added tests for provenance distinctions and unknown/inference claims; `swift build`, parsing, and `git diff --check` pass, but XCTest is unavailable, so keep this item open pending focused test execution.
+- [ ] Add regression tests for denied scope, stale approvals, tampered or missing receipts, interrupted runs, and cross-case data separation. Keep default tests offline and deterministic.
+  - Existing tests cover scope denial, recon/Docker stale approvals, tampered/missing evidence, interrupted browser/check runs, and cross-engagement receipt separation. Added a Docker scope-change regression. These fixtures remain offline, but XCTest cannot run in the current toolchain; this item remains open pending focused test execution and gap review.
+- [x] Reconcile README, STATUS, and this punchlist after validation runs. Date claims and state exactly which workflows were fixture-tested, lab-tested, or exercised against an authorized external environment.
+  - Reconciled the fixture-coverage and local-evidence provenance wording. STATUS records build/parser results, XCTest toolchain failures, and explicit live-validation limits; no fixture test is represented as a live engagement.
+
+## Acceptance principles
+
+- A new capability does not bypass the existing operator review, authorization, privacy, or evidence gates.
+- Setup and failure states explain what is missing and what the operator can safely do next.
+- A fixture or unit test is reported as such; it is not described as a live engagement or proof of general effectiveness.
+- No automation is considered complete until its stop, revoke, failure, and unknown-outcome paths are tested.

@@ -96,8 +96,8 @@ public struct Session: Codable {
     public var documentCommand: String? = nil
     public var browserGoal: String? = nil
     public var browserURL: String? = nil
-    // Persisted object-ID (BOLA/IDOR) sweep config for this case: the operator configures the test
-    // identities (auth headers), object IDs and URL template once; they survive runs and restarts.
+    // Non-secret object-ID sweep settings remain in the local session. Auth headers and the URL
+    // template are hydrated from Keychain and removed by persistableSession before any JSON write.
     public var sweepMethod: String? = nil
     public var sweepURL: String? = nil
     public var sweepIDs: String? = nil
@@ -111,7 +111,7 @@ public struct SessionStore {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
     public func save(_ session: Session) throws {
-        let data = try JSONEncoder().encode(session.persistableEditorSession)
+        let data = try JSONEncoder().encode(session.persistableSession)
         try data.write(to: directory.appendingPathComponent("session.json"), options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: directory.appendingPathComponent("session.json").path)
     }

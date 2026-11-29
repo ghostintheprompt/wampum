@@ -15,8 +15,8 @@ final class UTMRunnerLiveTests: XCTestCase {
         let runner = UTMRunner(utmctl: utmctl, vm: vm)
 
         // Warm up / confirm the agent (same as the production capture flow does first).
-        let ready = await runner.waitForAgent(maxSeconds: 30)
-        XCTAssertTrue(ready, "Guest agent did not respond; is the VM up with qemu-guest-agent?")
+        let readinessAttempts = try await runner.waitForAgent(maxSeconds: 30)
+        XCTAssertGreaterThan(readinessAttempts, 0)
 
         // exec via /bin/bash -lc — retry to absorb utmctl's intermittent empty first response.
         var out = ""

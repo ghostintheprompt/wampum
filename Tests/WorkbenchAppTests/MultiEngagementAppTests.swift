@@ -35,6 +35,8 @@ final class MultiEngagementAppTests: XCTestCase {
         XCTAssertEqual(reportReceipts.count, 2)
         XCTAssertEqual(reportReceipts.filter { $0.engagement == "alpha" }.count, 1)
         XCTAssertEqual(reportReceipts.filter { $0.engagement == "bravo" }.count, 1)
+        XCTAssertEqual(reportReceipts.first { $0.engagement == "alpha" }?.caseContractSHA256, try caseContract("alpha").digest())
+        XCTAssertEqual(reportReceipts.first { $0.engagement == "bravo" }?.caseContractSHA256, try caseContract("bravo").digest())
 
         // The operator view scopes to the active engagement: while on bravo, alpha's receipt is hidden.
         let activeID = model.session.researchCase?.contract.id
