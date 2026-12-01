@@ -43,6 +43,16 @@ Keep Wampum's name and identity. Make it easier to use and more capable as a loc
 - [x] Reconcile README, STATUS, and this punchlist after validation runs. Date claims and state exactly which workflows were fixture-tested, lab-tested, or exercised against an authorized external environment.
   - Reconciled the fixture-coverage and local-evidence provenance wording. STATUS records build/parser results, XCTest toolchain failures, and explicit live-validation limits; no fixture test is represented as a live engagement.
 
+## Deferred — downloaded tool integrations
+
+- [x] Add a local-only JWT hygiene inspector to the original Swift workbench. It parses compact token headers and claims in memory, reports selected algorithm/lifetime/issuer/audience and sensitive-claim metadata, and never displays claim names or values, sends the token, verifies signatures, or stores input. This is a standalone Swift feature, not a wrapper around `jwt_tool`.
+- [ ] Run `JWTInspectorTests`, `HTTPXImportTests`, and `NucleiImportTests` with a Swift toolchain that includes XCTest. Builds and isolated runtime smoke checks pass; this Command Line Tools installation cannot import XCTest, so the focused XCTest cases have not executed here.
+- [x] Add an offline ProjectDiscovery `httpx` JSONL importer to the Swift workbench. It enforces the active case scope for every reported host, caps imports at 32 MB / 5,000 records, stores only host/scheme/port/status/content length, and labels results as `sourceReport` reachability leads. It does not execute scans or preserve raw output, paths, query strings, headers, or bodies.
+- [x] Add a scope-checked Nuclei JSONL importer to the Swift workbench. It caps imports at 32 MB / 5,000 records, stores only scoped host and bounded template metadata, and labels scanner-declared severity as an unverified triage priority. Matched URLs, requests, responses, and extracted values are discarded; Wampum does not execute Nuclei.
+- [ ] Revisit the Gemini prompt for active `httpx` and `katana` invocation after a dedicated security design review. Neither scanner is run by the Swift workbench. The downloaded `httpx-master.zip` is `encode/httpx`, the Python HTTP client, not ProjectDiscovery's scanner; the correct upstream is `projectdiscovery/httpx`. Source archives are not installed binaries, and no archived code has been incorporated or built.
+- [x] Audit every downloaded tool and record the per-tool integration decision. The audit distinguishes existing support, the new offline HTTPX importer, deferred safe import candidates, and tools intentionally not integrated; no downloaded archive is represented as installed or validated.
+- [ ] Harden the separate Python Wampum Nuclei importer: enforce per-result scope checks and avoid pinning potentially sensitive raw JSONL by default.
+
 ## Acceptance principles
 
 - A new capability does not bypass the existing operator review, authorization, privacy, or evidence gates.

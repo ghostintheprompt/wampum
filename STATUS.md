@@ -11,6 +11,25 @@
 - **Review & Send** now opens a context manifest with included and omitted files, selection reasons, byte/token limits, history omissions, images, and a separate exact-request view. Build-from-MD source selection is strictly capped at 84,000 bytes; ordinary editor context reports its 128,000-byte cap.
 - Reusable BOLA/IDOR identity headers and URL templates now live in macOS Keychain, scoped to the Wampum state directory and active profile. Session/scenario/checkpoint writes omit them; legacy session, opened scenario, and restored checkpoint data migrate before being scrubbed. Unopened legacy snapshots remain sensitive until loaded. New replay/BOLA/Burp receipts omit URL paths and queries; old receipts are retained unchanged to preserve their audit chain. Keychain errors preserve legacy files and block further session/checkpoint writes; copied state directories require credentials to be re-entered.
 
+## Offline JWT hygiene review — November 30
+
+- Added an Access-panel inspector for compact JWT headers and claim metadata. It is local-only, bounded to 64 KB, does not verify signatures or contact services, does not persist input, and excludes claim names and values from its report. Results are static hygiene observations, not findings.
+- `swift build`, test-source parsing, `git diff --check`, and an isolated runtime smoke check passed. `swift test --filter JWTInspectorTests` could not run because the selected Command Line Tools do not include XCTest and no Xcode app is installed; focused XCTest coverage remains pending.
+- The JWT feature did not add `httpx` or `katana` support. The later HTTPX section records the offline JSONL importer; active HTTPX/Katana execution remains future work.
+
+## ProjectDiscovery HTTPX JSONL import — December 1
+
+- Added an offline JSONL importer for ProjectDiscovery HTTPX output. It requires every result host to match the active case scope, rejects malformed or out-of-scope records as a whole, and is bounded to 32 MB / 5,000 results.
+- Imported evidence is a sanitized metadata manifest containing only host, scheme, port, status code, and content length. Raw output, paths, query strings, headers, response bodies, and other scanner fields are discarded. Results are `sourceReport` reachability leads, not findings. Wampum does not run HTTPX.
+- Confirmed `Downloads/pentest_tools/httpx-master.zip` is `encode/httpx`, the Python HTTP client, not ProjectDiscovery's scanner (`projectdiscovery/httpx`). No downloaded archive was built or installed.
+- `swift build`, Swift source/test parsing, `git diff --check`, and an isolated scope/privacy runtime smoke check passed. `swift test --filter HTTPXImportTests` remains blocked because the installed Command Line Tools cannot import `XCTest`; focused tests are present but unrun.
+
+## Nuclei JSONL result import — December 1
+
+- Added an offline Nuclei importer that rejects any record whose host is outside the active case scope, with bounds of 32 MB / 5,000 records.
+- Evidence retains only scoped host, template ID, sanitized template name, and scanner-declared severity. Matched URLs, requests, responses, and extracted values are discarded; severity is a triage label, not a confirmed finding. Wampum does not run Nuclei.
+- `swift build`, Swift source/test parsing, `git diff --check`, and an isolated scope/privacy runtime smoke check passed. The focused XCTest run remains blocked because this Command Line Tools installation cannot import `XCTest`; focused tests are present but unrun.
+
 ## Verification — November 15
 
 - `swift build` passed after the Keychain credential-storage and receipt-redaction changes.

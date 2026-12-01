@@ -1873,6 +1873,161 @@ private struct BuildContextManifest {
         }
     }
 
+    /// Import saved ProjectDiscovery httpx JSONL as scope-checked reachability leads only.
+    /// The importer persists a minimal host/scheme/port/status manifest, never raw scanner
+    /// output, response data, headers, URL paths, or query strings.
+    func importHTTPXResults(resultsPath:String){
+        guard !busy else{return}
+        guard let activeState=session.researchCase else{error="No research case to import into.";return}
+        let engagementID=activeState.contract.id
+        let contractHash:String
+        do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
+        let scope=AuthorizedScope(activeState.contract.authorizedScope)
+        let url=URL(fileURLWithPath:resultsPath)
+        rankedReconLeads=[]
+        rankedReconLeadCount=0
+        toolStatus="Importing httpx JSONL…"
+        Task{@MainActor in
+            do{
+                let attributes=try FileManager.default.attributesOfItem(atPath:url.path)
+                guard let size=attributes[.size] as? NSNumber,size.int64Value>=0,
+                      size.int64Value<=Int64(HTTPXImport.maxInputBytes) else {
+                    throw WorkbenchError.invalid("httpx output exceeds 32 MB; narrow the report before importing.")
+                }
+                let data=try Data(contentsOf:url,options:.mappedIfSafe)
+                let results=try HTTPXImport.results(from:data,scope:scope)
+                guard !results.isEmpty else{toolStatus="No httpx records in \(url.lastPathComponent).";return}
+                guard let current=session.researchCase,current.contract.id==engagementID,
+                      try current.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no httpx results were attached.")
+                }
+                let ordered=results.sorted{
+                    if $0.host != $1.host{return $0.host.localizedStandardCompare($1.host) == .orderedAscending}
+                    if $0.port != $1.port{return $0.port<$1.port}
+                    if $0.scheme != $1.scheme{return $0.scheme<$1.scheme}
+                    return ($0.statusCode ?? 0)<($1.statusCode ?? 0)
+                }
+                let dir=store.directory.appendingPathComponent("tool-receipts").appendingPathComponent("httpx-"+String(UUID().uuidString.prefix(8)))
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+                var target=current
+                var ranked:[ReconRankedLead]=[]
+                var receipts:[ToolReceipt]=[]
+                let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+                for (rankIndex,result) in ordered.enumerated(){
+                    guard let currentCase=session.researchCase,currentCase.contract.id==engagementID,
+                          try currentCase.contract.digest()==contractHash else {
+                        throw WorkbenchError.invalid("The active case changed during import; no httpx results were attached.")
+                    }
+                    let file=dir.appendingPathComponent("result-\(rankIndex).json")
+                    try encoder.encode(result).write(to:file,options:.atomic)
+                    try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+                    let pin=try ResearchEvidence.Evidence.pin(id:"httpx-\(rankIndex)-"+String(UUID().uuidString.prefix(6)),
+                        caseID:target.contract.id,contractHash:contractHash,kind:.sourceReport,path:file.path)
+                    try target.ledger.addEvidence(pin)
+                    let status=result.statusCode.map{"HTTP \($0)"} ?? "HTTP status unavailable"
+                    let length=result.contentLength.map{" · \($0) bytes"} ?? ""
+                    let summary="\(result.host):\(result.port) · \(result.scheme) · \(status)\(length)"
+                    var receipt=ToolReceipt(tool:"httpx",action:"result-import",targets:[result.host],
+                        argument:"\(result.scheme)://\(result.host):\(result.port)",outcome:.succeeded,
+                        detail:"Imported JSONL reachability lead (not a vulnerability or authenticated execution record): \(summary).",
+                        operatorDecision:.reportImported)
+                    receipt.resultSHA256=pin.sha256
+                    receipts.append(receipt)
+                    ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,
+                        tool:"httpx",rank:rankIndex+1,rankLabel:"HTTP RESPONDER",target:result.host,summary:summary))
+                }
+                guard let currentCase=session.researchCase,currentCase.contract.id==engagementID,
+                      try currentCase.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no httpx results were attached.")
+                }
+                var updated=session;updated.researchCase=target;session=updated
+                for receipt in receipts{recordToolReceipt(receipt)}
+                try checkpointSession();persist()
+                rankedReconLeadCount=ranked.count
+                rankedReconLeads=Array(ranked.prefix(100))
+                toolStatus="Imported \(ranked.count) httpx reachability record(s) as scope-checked sourceReport leads only. No target was contacted; verify findings independently."
+            }catch{self.error=error.localizedDescription;toolStatus="httpx import failed; see error."}
+        }
+    }
+
+    /// Import saved Nuclei JSONL as scope-checked, unverified scanner leads. Only template
+    /// metadata is pinned; matched URLs, requests, responses, and extracted values are discarded.
+    func importNucleiResults(resultsPath:String){
+        guard !busy else{return}
+        guard let activeState=session.researchCase else{error="No research case to import into.";return}
+        let engagementID=activeState.contract.id
+        let contractHash:String
+        do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
+        let scope=AuthorizedScope(activeState.contract.authorizedScope)
+        let url=URL(fileURLWithPath:resultsPath)
+        rankedReconLeads=[]
+        rankedReconLeadCount=0
+        toolStatus="Importing Nuclei JSONL…"
+        Task{@MainActor in
+            do{
+                let attributes=try FileManager.default.attributesOfItem(atPath:url.path)
+                guard let size=attributes[.size] as? NSNumber,size.int64Value>=0,
+                      size.int64Value<=Int64(NucleiImport.maxInputBytes) else {
+                    throw WorkbenchError.invalid("Nuclei output exceeds 32 MB; narrow the report before importing.")
+                }
+                let data=try Data(contentsOf:url,options:.mappedIfSafe)
+                let results=try NucleiImport.results(from:data,scope:scope)
+                guard !results.isEmpty else{toolStatus="No Nuclei results in \(url.lastPathComponent).";return}
+                guard let current=session.researchCase,current.contract.id==engagementID,
+                      try current.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no Nuclei results were attached.")
+                }
+                let priority:[NucleiResult.Severity:Int]=[.critical:0,.high:1,.medium:2,.low:3,.info:4,.unknown:5]
+                let ordered=results.sorted{
+                    let left=priority[$0.severity] ?? 6
+                    let right=priority[$1.severity] ?? 6
+                    if left != right{return left<right}
+                    if $0.host != $1.host{return $0.host.localizedStandardCompare($1.host) == .orderedAscending}
+                    return $0.templateID.localizedStandardCompare($1.templateID) == .orderedAscending
+                }
+                let dir=store.directory.appendingPathComponent("tool-receipts").appendingPathComponent("nuclei-"+String(UUID().uuidString.prefix(8)))
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+                var target=current
+                var ranked:[ReconRankedLead]=[]
+                var receipts:[ToolReceipt]=[]
+                let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+                for (rankIndex,result) in ordered.enumerated(){
+                    guard let currentCase=session.researchCase,currentCase.contract.id==engagementID,
+                          try currentCase.contract.digest()==contractHash else {
+                        throw WorkbenchError.invalid("The active case changed during import; no Nuclei results were attached.")
+                    }
+                    let file=dir.appendingPathComponent("result-\(rankIndex).json")
+                    try encoder.encode(result).write(to:file,options:.atomic)
+                    try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+                    let pin=try ResearchEvidence.Evidence.pin(id:"nuclei-\(rankIndex)-"+String(UUID().uuidString.prefix(6)),
+                        caseID:target.contract.id,contractHash:contractHash,kind:.sourceReport,path:file.path)
+                    try target.ledger.addEvidence(pin)
+                    let severity=result.severity.rawValue.uppercased()
+                    let name=result.name.map{" · \($0)"} ?? ""
+                    let summary="\(result.host) · \(severity) · \(result.templateID)\(name)"
+                    var receipt=ToolReceipt(tool:"nuclei",action:"result-import",targets:[result.host],
+                        argument:result.templateID,outcome:.succeeded,
+                        detail:"Imported Nuclei JSONL lead (scanner-declared severity, unverified; not a finding): \(summary).",
+                        operatorDecision:.reportImported)
+                    receipt.resultSHA256=pin.sha256
+                    receipts.append(receipt)
+                    ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,
+                        tool:"nuclei",rank:rankIndex+1,rankLabel:"NUCLEI \(severity)",target:result.host,summary:summary))
+                }
+                guard let currentCase=session.researchCase,currentCase.contract.id==engagementID,
+                      try currentCase.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no Nuclei results were attached.")
+                }
+                var updated=session;updated.researchCase=target;session=updated
+                for receipt in receipts{recordToolReceipt(receipt)}
+                try checkpointSession();persist()
+                rankedReconLeadCount=ranked.count
+                rankedReconLeads=Array(ranked.prefix(100))
+                toolStatus="Imported \(ranked.count) Nuclei lead(s), ordered by scanner-declared severity. Results are unverified triage only; no target was contacted."
+            }catch{self.error=error.localizedDescription;toolStatus="Nuclei import failed; see error."}
+        }
+    }
+
     private func wirelessScriptURL() -> URL {
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("wampum-wifi-capture.sh"), FileManager.default.fileExists(atPath: bundled.path) { return bundled }
         return URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

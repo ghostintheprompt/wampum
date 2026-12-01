@@ -125,4 +125,81 @@ final class ReconRunAppTests: XCTestCase {
         XCTAssertFalse(receipt?.detail.contains("secret") ?? true)
         XCTAssertFalse(receipt?.detail.contains("token=hidden") ?? true)
     }
+
+    @MainActor func testHTTPXImportPinsOnlyScopedMetadataAsSourceReportLeads() async throws {
+        let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
+        let jsonl = #"{"url":"https://user:secret@api.client.test/private/path?token=hidden","status_code":200,"content_length":42,"response":"sensitive response"}"#
+        let file = root.appendingPathComponent("httpx.jsonl")
+        try Data((jsonl + "\n").utf8).write(to: file)
+
+        model.importHTTPXResults(resultsPath: file.path)
+        let deadline = Date().addingTimeInterval(20)
+        while !model.toolStatus.contains("Imported") && model.error == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertNil(model.error, model.error ?? "")
+
+        let evidence = try XCTUnwrap(model.session.researchCase?.ledger.evidence.first)
+        XCTAssertEqual(evidence.kind, .sourceReport)
+        let storedManifest = try String(contentsOfFile: evidence.path, encoding: .utf8)
+        XCTAssertTrue(storedManifest.contains("api.client.test"))
+        XCTAssertFalse(storedManifest.contains("secret"))
+        XCTAssertFalse(storedManifest.contains("token"))
+        XCTAssertFalse(storedManifest.contains("/private/path"))
+        XCTAssertFalse(storedManifest.contains("sensitive response"))
+        XCTAssertEqual(model.rankedReconLeadCount, 1)
+        XCTAssertEqual(model.rankedReconLeads.first?.tool, "httpx")
+        XCTAssertEqual(model.rankedReconLeads.first?.rankLabel, "HTTP RESPONDER")
+        XCTAssertEqual(model.rankedReconLeads.first?.summary, "api.client.test:443 · https · HTTP 200 · 42 bytes")
+        let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "httpx" })
+        XCTAssertEqual(receipt.operatorDecision, .reportImported)
+        XCTAssertFalse(receipt.detail.contains("secret"))
+        XCTAssertFalse(receipt.detail.contains("token"))
+    }
+
+    @MainActor func testHTTPXImportRejectsOutOfScopeOutputWithoutPinningEvidence() async throws {
+        let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("httpx.jsonl")
+        try Data(#"{"url":"https://outside.example","status_code":200}"#.utf8).write(to: file)
+
+        model.importHTTPXResults(resultsPath: file.path)
+        let deadline = Date().addingTimeInterval(20)
+        while model.error == nil && Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+
+        XCTAssertTrue(model.error?.contains("outside the case's authorized scope") == true)
+        XCTAssertTrue(model.session.researchCase?.ledger.evidence.isEmpty == true)
+        XCTAssertTrue(model.toolReceipts.allSatisfy { $0.tool != "httpx" })
+    }
+
+    @MainActor func testNucleiImportPinsSanitizedMetadataAsUnverifiedLead() async throws {
+        let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
+        let jsonl = #"{"template-id":"CVE-2025-example","matched-at":"https://user:secret@api.client.test/private/path?token=hidden","info":{"name":"Example check","severity":"HIGH"},"request":"Authorization: Bearer secret","response":"private response"}"#
+        let file = root.appendingPathComponent("nuclei.jsonl")
+        try Data((jsonl + "\n").utf8).write(to: file)
+
+        model.importNucleiResults(resultsPath: file.path)
+        let deadline = Date().addingTimeInterval(20)
+        while !model.toolStatus.contains("Imported") && model.error == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertNil(model.error, model.error ?? "")
+
+        let evidence = try XCTUnwrap(model.session.researchCase?.ledger.evidence.first)
+        XCTAssertEqual(evidence.kind, .sourceReport)
+        let storedManifest = try String(contentsOfFile: evidence.path, encoding: .utf8)
+        XCTAssertTrue(storedManifest.contains("api.client.test"))
+        XCTAssertTrue(storedManifest.contains("CVE-2025-example"))
+        XCTAssertFalse(storedManifest.contains("secret"))
+        XCTAssertFalse(storedManifest.contains("token"))
+        XCTAssertFalse(storedManifest.contains("/private/path"))
+        XCTAssertFalse(storedManifest.contains("Authorization"))
+        XCTAssertFalse(storedManifest.contains("private response"))
+        XCTAssertEqual(model.rankedReconLeadCount, 1)
+        XCTAssertEqual(model.rankedReconLeads.first?.tool, "nuclei")
+        XCTAssertEqual(model.rankedReconLeads.first?.rankLabel, "NUCLEI HIGH")
+        let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "nuclei" })
+        XCTAssertEqual(receipt.operatorDecision, .reportImported)
+        XCTAssertTrue(receipt.detail.contains("unverified"))
+        XCTAssertFalse(receipt.detail.contains("secret"))
+    }
 }

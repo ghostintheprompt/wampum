@@ -30,6 +30,9 @@ struct ToolsPanel: View {
     @State private var burpTaskID = ""
     @State private var acMethod = "GET"
     @State private var acURL = ""
+    @State private var jwtInput = ""
+    @State private var jwtReport: JWTInspector.Report?
+    @State private var jwtError: String?
     @State private var apMethod = "GET"
     @State private var apURL = ""
     @State private var apHeaders = "Authorization: Bearer TEST-TOKEN"
@@ -172,6 +175,53 @@ struct ToolsPanel: View {
                 }
 
                 if category == .access {
+                Text("JWT TOKEN REVIEW — OFFLINE").font(.headline).foregroundStyle(acid)
+                TextEditor(text: $jwtInput).font(.system(size: 11, design: .monospaced)).frame(height: 72)
+                    .border(Color.secondary.opacity(0.3))
+                    .onChange(of: jwtInput) { _, _ in
+                        jwtReport = nil
+                        jwtError = nil
+                    }
+                HStack {
+                    Button("Inspect JWT Locally") {
+                        do {
+                            jwtReport = try JWTInspector.inspect(jwtInput)
+                            jwtError = nil
+                        } catch {
+                            jwtReport = nil
+                            jwtError = error.localizedDescription
+                        }
+                    }.disabled(jwtInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Clear") {
+                        jwtInput = ""
+                        jwtReport = nil
+                        jwtError = nil
+                    }.disabled(jwtInput.isEmpty && jwtReport == nil && jwtError == nil)
+                    if let jwtReport {
+                        Text("alg: \(jwtReport.algorithm) · signature segment: \(jwtReport.signaturePresent ? "present" : "missing") · exp: \(jwtReport.expiration.rawValue)")
+                            .font(.caption).textSelection(.enabled)
+                    }
+                }
+                if let jwtError {
+                    Text(jwtError).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                }
+                if let jwtReport {
+                    if jwtReport.issues.isEmpty {
+                        Text("No static hygiene warnings detected. Signature validity and server behavior were not checked.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    ForEach(jwtReport.issues) { issue in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(issue.severity.rawValue.uppercased()) · \(issue.title)")
+                                .font(.caption.bold()).foregroundStyle(issue.severity == .high ? .orange : .secondary)
+                            Text(issue.detail).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Text("Local read-only inspection only. The token is not sent or saved; claim values are never displayed. JWT signatures are not verified, and results are not findings.")
+                    .font(.caption2).foregroundStyle(.secondary)
+
+                Divider()
                 Text("ACCESS-CONTROL / IDENTITY MATRIX").font(.headline).foregroundStyle(acid)
                 HStack { Picker("", selection: $acMethod) { ForEach(["GET","POST","PUT","PATCH","DELETE"], id: \.self) { Text($0).tag($0) } }.frame(width: 100).labelsHidden()
                          TextField("in-scope target URL (e.g. https://api.client.test/accounts/0001)", text: $acURL).textFieldStyle(.roundedBorder) }
@@ -210,9 +260,19 @@ struct ToolsPanel: View {
                     if panel.runModal() == .OK, let u = panel.url { model.importFfufResults(resultsPath: u.path) }
                 }.disabled(model.busy || model.session.researchCase == nil)
                 Text("Import ffuf path-discovery results (ffuf -o out.json) as leads. Run ffuf scope-gated against an in-scope target.").font(.caption2).foregroundStyle(.secondary)
+                Button("Import ProjectDiscovery httpx JSONL…") {
+                    let panel = NSOpenPanel(); panel.canChooseFiles = true; panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK, let u = panel.url { model.importHTTPXResults(resultsPath: u.path) }
+                }.disabled(model.busy || model.session.researchCase == nil)
+                Text("Imports saved httpx -json output only. Every host must match this case's scope; only host, scheme, port, status, and content length are retained. No scan is run and no response data is stored.").font(.caption2).foregroundStyle(.secondary)
+                Button("Import Nuclei JSONL…") {
+                    let panel = NSOpenPanel(); panel.canChooseFiles = true; panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK, let u = panel.url { model.importNucleiResults(resultsPath: u.path) }
+                }.disabled(model.busy || model.session.researchCase == nil)
+                Text("Imports saved Nuclei JSONL only. Every host must match this case's scope; request/response data, matched URLs, and extracted values are discarded. Template severity is an unverified triage label, not a finding.").font(.caption2).foregroundStyle(.secondary)
 
                 Divider()
-                Text("RECON (NMAP / FFUF) — SCOPE-GATED RUN").font(.headline).foregroundStyle(acid)
+                Text("RECON (NMAP / FFUF / SUBFINDER) — SCOPE-GATED RUN").font(.headline).foregroundStyle(acid)
                 HStack { Picker("", selection: $reconTool) { Text("nmap").tag("nmap"); Text("ffuf").tag("ffuf"); Text("subfinder").tag("subfinder") }.frame(width: 110).labelsHidden()
                          TextField(reconTool == "ffuf" ? "in-scope URL with FUZZ keyword" : reconTool == "subfinder" ? "in-scope apex domain" : "in-scope host / IP", text: $reconTarget).textFieldStyle(.roundedBorder) }
                 TextField("arguments (space-separated)", text: $reconArgs).textFieldStyle(.roundedBorder)
