@@ -4,58 +4,51 @@ Source and development history: [github.com/ghostintheprompt/wampum](https://git
 
 ![Wampum artwork: Rockaway marshes, wampum, and jets over Kennedy Airport](Resources/WampumIcon.png)
 
-A native macOS workbench for **local, offline AI-assisted security research and prototyping**, where the local model is treated as untrusted and every change it proposes is gated before it touches your project. Built for a Mac mini M4 with 16 GB unified memory, running a model entirely on-device through local Ollama. No third-party Swift packages.
+A native macOS workbench for **local, air-gapped security research and tool development**. Inference runs on-device through local Ollama; model output is treated as untrusted data and gated before anything touches disk, the network, or an engagement report. Zero third-party Swift package dependencies.
 
 Michael's name for the project comes from finding wampum in the mud and reeds near Kennedy Airport growing up.
 
-## What it is, and what it isn't
+## Architecture Principles
 
-**It is** a local-first, air-gapped-by-default workbench. The model runs on your Mac; nothing leaves the machine unless you grant it, one run at a time. That makes it suited to confidential work — engagements and data that legally cannot go to a cloud model.
+- **Air-gapped by default.** Inference talks exclusively to loopback Ollama with proxy configurations cleared and HTTP redirects refused. Outward sockets fail closed unless authorized by an engagement scope or a single-run operator grant.
+- **Proposal, review, receipt.** Local models produce proposals, never direct mutations. File edits require diff validation and explicit apply; external commands freeze exact `argv` vectors for operator approval, execute in owned process groups, and write SHA-256 receipts.
+- **Evidence-gated findings.** A ledger claim promotes to a Finding only when operator-approved, backed by a locally pinned `hostReceipt` whose SHA-256 verifies on disk at report generation, and clean of `FindingGate` blockers. Scanner imports (`sourceReport`), `operatorNote` items, and `modelProposal` entries remain non-promotable leads or context.
 
-**It isn't** a local stand-in for a frontier model. A small local model (Qwen and the like) hallucinates and will hand back malformed or wrong output. Wampum's value is not the model's intelligence — it's the **gate** around it. The model proposes; nothing it produces reaches your files, your network, or a report without passing review.
+## Core Development Loop
 
-## The core loop
+- **Review & Send:** Displays a preflight manifest of included files, selection reasons, omitted paths, byte/token budgets, conversation truncation, and image attachments alongside a frozen **Exact Request** view.
+- **Build from MD:** Attaches a Markdown brief plus prioritized project source (entrypoints and manifests first; vendored, generated, and lockfiles skipped) under a strict 84,000-byte source cap on the 32K context profile (4,096-token output reserve). Active editor drafts cap at 128,000 UTF-8 bytes.
+- **Patch Review & Git Snapshot:** Rejects renames, binaries, symlinks, `.git`, `.env`, and non-clean hunks; backs up originals before writing; pairs proposals with a bounded, read-only Git status and staged/unstaged diff view.
+- **Editor & Reviewed Checks:** Line numbers, syntax highlighting (Swift, Python, JavaScript, shell, JSON, Markdown), in-draft search, bounded workspace search (1 MiB/file, 16 MiB and 200 matches/run), Source-Quote exact-blockquote verification, and reviewed build/test/lint task discovery from `Package.swift`, `package.json`, and `Makefile` (defaulting to `sandbox-exec` loopback networking).
 
-Open a project, write a Markdown brief or edit a file, and ask for a change. The model returns a complete file replacement or a unified diff. **Review Patch** validates it and separates the unapplied proposal from a read-only Git snapshot of existing work; **Apply Reviewed Patch** writes it only after you approve, backing up every original first. Malformed output is kept in the transcript and changes nothing on disk.
+## Security & Engagement Tooling
 
-- **Review & Send** opens a context manifest first: included files and selection reasons, omitted paths and reasons, byte/token limits, older conversation messages omitted, and image attachments. The approximate token count is not Ollama's tokenizer count; the separate **Exact Request** tab shows the frozen text packet.
-- **Build from MD** gathers a saved brief plus prioritized project source (entrypoints and manifests first, vendored/generated/lockfiles skipped), caps the combined brief/source text at 84,000 bytes, and selects the 32K context profile with a 4,096-token output reserve. Context fitting may omit lower-priority source files; the manifest shows which and why.
-- For ordinary questions, only the active editor draft is attached by default; extra tabs and source-only review are opt-in. Editor text is capped at 128,000 UTF-8 bytes.
-- **Editor navigation** includes line numbers, syntax coloring for Swift, Python, JavaScript, shell, JSON, and Markdown, previous/next search in the active draft, and bounded local search across saved project text files (1 MiB per file, 16 MiB and 200 results per search). Search results open at the matching line. Language-server features and semantic diagnostics are not included.
+Every engagement action binds to a `ResearchCaseContract` and its `AuthorizedScope`. Empty scope authorizes nothing.
 
-## The gate — why the model's output can't hurt you
+- **Rules of Engagement (`AuthorizedScope`):** Enforces host and subdomain wildcards (`*.example.com`, `.example.com`), IPv4/IPv6 CIDRs (`allowedCIDRs`), TCP/UDP port allowlists (`allowedPorts`, including scheme-default `80`/`443` enforcement), excluded path prefixes (`excludedPaths`), ISO-8601 validity windows (`validFrom`/`validUntil`), and a non-disableable block on US/EU government and intergovernmental TLDs (`.gov`, `.mil`, `.gouv.fr`, `.europa.eu`, `.int`).
+- **Active Scope-Gated CLI Runners & Egress (`ReconControl`, `ProxychainsControl`, `DockerControl`):** Plans and executes locally installed `nmap`, `ffuf`, `subfinder`, `gau`, `httpx` (Mach-O `projectdiscovery/httpx` vs Python `encode/httpx` binary classification; redirects disabled), `katana` (`-fs fqdn`), `nuclei` (audited templates required; `-ni` disables default public OOB), `dalfox`, `sqlmap` (`--batch --level=1 --risk=1`; OS/shell/file/OOB flags blocked), and `docker`. Per-tool validators block target-list, redirect, crawl-scope, headless-browser, env-var, and proxy overrides; inline `Authorization`/`Cookie`/`Bearer` tokens are redacted before receipt hashing. Approval revalidates the active contract digest and scope, hashes raw output bytes, ingests sanitized leads, and removes temporary raw output files. Optional `proxychains4` wraps approved plans in `strict_chain` + `proxy_dns` over an IP-literal or `localhost` SOCKS5/HTTP upstream.
+- **Intercepting Proxies & OOB (`CaidoClient`, `MitmproxyControl`, `InteractshControl`, `BurpClient`):** Loopback Caido GraphQL scope sync (`127.0.0.1:8080`, pushing authorized targets plus the protected-TLD denylist), owned loopback `mitmdump` capture filtered to in-scope RoE hosts, loopback Burp REST integration, and scope-gated `interactsh-client` OOB callback sessions with raw HTTP/SMTP/DNS payloads stripped on ingest. Transport losses record `.unknown` outcome receipts.
+- **Offline Sanitizing Importers, Triage & Corpora:** Imports saved `nmap` XML/greppable, `ffuf` JSON, `semgrep` JSON, `gau` URL lists, `httpx` JSONL, `nuclei` JSONL, `katana` JSONL, `dalfox` JSON/JSONL, and `caido` / `mitmproxy` HAR/JSON/JSONL exports (32 MB / 5,000-record cap). Importers enforce `contract.scope`, strip headers/cookies/queries/bodies/payloads, record both original source-byte SHA-256 and sanitized record SHA-256, and populate confidence-tiered triage queues (`ffuf` catch-all demotion; `nmap` open-service sorting) with contract-rechecked follow-up actions. Bundled `Resources/Corpora/` provides starter `SecLists` wordlists and SHA-256-audited `nuclei-templates` (`CorporaCatalog` blocks `code:`, `headless:`, `javascript:`, `self-contained`, `fuzzing:`, external `interactsh-url`, and mutating HTTP methods).
+- **ARTEX Dual-Graph Planner (`ArtexWorkflow`):** Maintains a deduplicated in-scope Asset Graph and a 5-stage Exploration Intent Graph governed by `NoiseGovernor` session/noise budgets and anti-poll `(tool, target)` deduplication, with a `<4 KB` prompt-injection-framed context summary for local model prioritization. Every intent halts in `awaitingApproval` until explicitly approved.
+- **Access Control, Takeover, Offline Analyzers & Playtest Lab:** Confidence-tiered `BolaSweep` and `RequestReplayer` identity matrices (reusable credentials stored in macOS Keychain; URL paths/queries omitted from receipts), temporal authorization-persistence checks, purple-team detection-variation profiles, CNAME takeover reclaimability classification, in-memory `JWTInspector` (`alg=none`, `jku`/`x5u`/`jwk`/`x5c`, `kid` traversal/metacharacters, `cty`/`crit`, `exp`/`nbf`/`iat`, `iss`/`aud`, hidden sensitive-claim values), `BundleExposureScanner`, `PassiveHTTPHeaderAuditor`, and a 1-Click loopback `PlaytestLabServer` (`127.0.0.1` ephemeral port) for offline BOLA discovery and patch-retest rehearsal.
+- **802.11 Wireless Capture (`UTMControl`, `GuestReadiness`, `BoundedProcess`):** Drives monitor-mode capture in a Linux UTM guest (`utmctl` or `SSHRunner`) with bounded start retries, readiness probe diagnostics, USB VID:PID verification, PID-verified Stop, managed-mode radio recovery preflight gating, and staged SHA-256/RoE manifest verification before pinning `.cap` captures.
+- **AI/LLM Red-Team Suite:** Scope-gated endpoint discovery plus indirect prompt injection, RAG contamination, excessive agency, cross-session memory persistence, multimodal/OCR injection, guardrail robustness, `SecureAgentGuard`, and `AttackGraphOrchestrator`.
+- **Compliance, Reporting & MCP (`PentestCompliance`, `FindingReport`, `WampumMCP`):** `FindingGate` blocks self-assigned CVEs, ungrounded severity claims, invented taxonomy, and bounty/impact theatre. Operators attach CWE, deterministic FIRST.org CVSS v3.1 vectors, 39-CWE OWASP Web 2021 / API 2023 / LLM 2025 mappings, and disk-verified remediation retest receipts (`REMEDIATED_VERIFIED`), exporting Markdown reports, JSON manifests, OASIS SARIF 2.1.0, and hashed engagement bundles. `WampumMCP` exposes ten scope-gated and offline tools over JSON-RPC 2.0 stdio (`wampum_scope_check`, `wampum_audit_jwt`, `wampum_scan_bundle`, `wampum_audit_headers`, `wampum_calculate_cvss`, `wampum_finding_gate`, `wampum_triage_cname`, `wampum_artex_plan`, `wampum_plan_recon`, `wampum_import_report`).
 
-- **Patch review** rejects renames, binaries, symlinks, `.git` and `.env` paths, and any diff that doesn't apply cleanly; it backs up changed originals locally and never runs the proposed code. A separate bounded Git view shows existing status (including untracked and ignored paths) and staged/unstaged diffs without staging, committing, or discarding anything.
-- **Model client** talks only to localhost Ollama and refuses HTTP redirects.
-- **Network guard** is local by default: direct outbound sockets are restricted until an explicit one-run grant.
-- **Content masking** and a **separate, opt-in proxy** that only the inspection tool uses — Ollama, shell, browser and MCP never inherit it.
-- **Source-quote review** is an exact-text citation check: it verifies Markdown blockquotes against frozen source text and flags anything missing or misattributed. It checks quotes, not truth.
-- **Checkpoints**, **editor-tab draft recovery**, and **Close Project** for a clean workspace boot.
-- Reusable BOLA/IDOR identity headers and URL templates are stored in macOS Keychain, scoped to this Wampum state directory and the active case/scenario/project profile. Session, scenario, and newly created checkpoint JSON omit them; object IDs and other sweep settings remain local session data. Legacy session credentials migrate at startup, scenario credentials when that scenario is opened, and checkpoint credentials when that checkpoint is restored. If Keychain access fails, the legacy file is left intact and session/checkpoint writes stop until access is repaired and Wampum is restarted. Keychain items do not travel with copied state directories or to another Mac; re-enter credentials there. The optional Burp API key remains memory-only for the current app run. New BOLA, identity-matrix, and Burp receipts omit URL paths and queries. Older receipts are not rewritten because that would invalidate their audit evidence; inspect them before sharing, and treat old, unopened scenario/checkpoint files as sensitive until their lazy migration runs.
+## Build, Verify, and Launch
 
-## Security tooling (authorized engagements)
-
-All of it routes through one discipline: a per-case **authorized scope** (the rules of engagement), operator review, owned process groups, and hashed receipts. With no scope declared, every outward action fails closed.
-
-- **Hypothesis → Finding evidence path.** A ledger claim promotes to a finding only when it is operator-approved, references a locally pinned host receipt that still verifies byte-for-byte, and passes the finding gate with no blockers. A model assertion, a scanner lead, or a tampered receipt cannot promote. Hashes verify bytes, not who captured or executed them; same-account local records are not authenticated. Severity and impact are the operator's call, never the tool's.
-- **Scope-gated tools:** Docker control; Burp Suite over loopback REST; recon (nmap/ffuf/subfinder) whose leads are scored — ffuf results demote the catch-all/soft-404 bucket, and imported FFUF/Nmap/gau/ProjectDiscovery httpx/Nuclei/Katana/Dalfox results appear in an in-app triage ranking. The gau importer accepts saved URL lists only, requires every host to match the active case scope, removes queries/fragments, redacts dynamic path segments, deduplicates sanitized URLs, and never queries archive services. The httpx importer accepts saved JSONL only, requires every host to match the active case scope, and retains only host, scheme, port, status, and content length; it discards response bodies, headers, URL paths, and query strings. The Nuclei importer stores scoped host and template metadata, discarding matched URLs, request/response data, and extracted values; template severity remains an unverified triage label. The Katana importer accepts saved JSONL only, scope-checks endpoint hosts, retains a redacted path shape plus method/status metadata, and discards request/response content. The Dalfox importer accepts saved JSON/JSONL, scope-checks report targets and finding URLs, and retains only redacted target shapes and allowlisted labels; it discards PoCs, payloads, evidence, and request/response content. Katana and Dalfox results are review-only leads, never findings. All eight offline report importers record the original source-byte SHA-256 in each corresponding receipt without retaining the original report; a separate result hash identifies each sanitized pinned record. These imports are capped at 32 MB/5,000 records; Wampum does not run httpx, Nuclei, Katana, or Dalfox. A follow-up rechecks the active case contract and scope, then requires approval of the exact command; importing or ranking does not contact targets. Subdomain enum feeds a **takeover classifier** that grades a dangling CNAME by reclaimability (an unclaimed GitHub Pages/S3/Heroku target is a strong lead; an AWS ELB / DigitalOcean random-name target is DNS hygiene, not a takeover). A request replayer runs a **BOLA/IDOR object-ID sweep and an identity matrix, confidence-tiered**: an unauthorized read byte-identical to an owner's is a strong lead, while an empty or shared/boilerplate 2xx is demoted to weak. Plus an **authorization-persistence** (temporal) check, Semgrep source-review import, and **monitor-mode 802.11 wireless capture** in a Kali UTM guest — one-click VM detect + an explicit preflight with bounded, visible UTM retries and guest/USB/driver diagnostics, with Wampum custodying the hashed evidence. Failed-run guest state is left for operator inspection; Wampum does not automatically administer the guest.
-- **Offline JWT hygiene review:** Inspects a compact token's header and claim metadata in memory, flags selected algorithm/lifetime/issuer/audience issues, and detects selected sensitive claim names without displaying names or values. It does not verify signatures, contact an issuer, test server acceptance, persist the token, or promote results to findings.
-- **AI/LLM red-team suite** for authorized evaluations: indirect prompt injection and tool weaponization, RAG context contamination, excessive agency, cross-session memory-persistence leaks, multimodal/OCR-layer injection, guardrail-robustness measurement, a defensive agent guard, and a closed-loop attack-graph orchestrator.
-- **FindingGate** is a deterministic lint that blocks the tells of a premature "finding" — self-assigned severity/CVSS, invented taxonomy, bounty theatre, breach name-drops, and impact narrated as fact — so an over-claimed report or disclosure email can't ship as a finding.
-
-**Honesty boundary.** The access-control, recon and takeover **classifiers are unit-tested and validated against real public-program recon data** gathered read-only/passively (e.g. correctly demoting 25/25 WAF-uniform paths and 114 non-reclaimable dangling CNAMEs to weak). Active authenticated HTTP workflows have loopback fixture coverage, not live external validation. AI probe cores are tested; this does not establish live target results. **An earlier wireless-capture version was verified end-to-end on an operator-owned network. The current stop, scope-binding, and all-or-nothing evidence changes still require a repeat run on an operator-owned RF lab; the earlier run does not validate this version.** A fixture, loopback, or owned-network pass is not a client engagement; runs against real in-scope targets are operator-driven, and nothing is reported that the evidence path has not promoted.
-
-## Build and launch
-
-Requires macOS 14+, Xcode command-line tools, Swift, and local Ollama for model use.
+Requires macOS 14+, Swift 5.9+, and local Ollama for inference. `Package.swift` and `scripts/build-app.sh` build seven executables (`Wampum`, `WampumController`, `WampumIntegrity`, `WampumDocument`, `WampumQuality`, `WampumMCP`, `WampumVerify`) and bundle `Resources/Corpora`:
 
 ```sh
-swift test            # requires a Swift toolchain with XCTest available
 scripts/build-app.sh
-open build/Wampum.app  # locally ad-hoc signed; not notarized or App Store distributed
+codesign --verify --deep --strict build/Wampum.app
+.build/release/WampumVerify                        # standalone core, MCP, process & loopback suite
+python3 -m unittest discover -s scripts            # sandbox-exec worker & independent oracle suite
+swift test                                         # XCTest suite (requires Xcode.app toolchain)
+open build/Wampum.app
 ```
 
-Build an isolated instance with its own identity and state, to run beside the main app:
+Build an isolated side-by-side instance with separate bundle identity and state directory:
 
 ```sh
 WAMPUM_APP_OUTPUT="$PWD/build/Wampum-B.app" \
@@ -65,16 +58,11 @@ WAMPUM_STATE_DIR="$HOME/Library/Application Support/Wampum-B" \
 scripts/build-app.sh
 ```
 
-## Local state and privacy
+## Local State & Containment
 
-State lives at `~/Library/Application Support/Wampum/` — session JSON, checkpoints, file backups, command logs — in plaintext, and holds your work. `WAMPUM_STATE_DIR` redirects it. No sign-in, no analytics SDK, no telemetry. Project edits happen only through Save; checks run under your ordinary macOS account.
-
-## Honest limitations
-
-- The local model can be **wrong or malformed**. In a live QA run Qwen returned malformed diffs twice, once with a behavior change; the gate rejected both and the project stayed byte-for-byte unchanged. That verifies the gate, not the model's accuracy, which is not benchmarked here.
-- The runner restricts direct outbound sockets to loopback via `sandbox-exec`, but it is **not** a general security sandbox, a PTY, or process-tree containment; detached children can escape, and force-quit can leave commands alive.
-- This is a prototype: ad-hoc signed, not notarized, not distributed.
+- **State & credentials:** Session state, checkpoints, file backups, and receipts live at `~/Library/Application Support/Wampum/` (overridable via `WAMPUM_STATE_DIR`). Reusable sweep credentials are stored in macOS Keychain scoped to the active state directory and case profile; optional Caido and Burp API tokens remain memory-only per process run.
+- **Process & network containment:** Reviewed project checks restrict direct outbound sockets to loopback via `sandbox-exec` unless granted external access for a single run. External CLI tools (`ReconControl`, `DockerControl`, `MitmproxyControl`, `InteractshControl`) run in owned process groups gated by `AuthorizedScope` and exact-command operator approval; container runtime egress is managed by the Docker daemon.
 
 ---
 
-Detailed verification notes and the dated build record live in [`RELEASE_EVIDENCE.md`](RELEASE_EVIDENCE.md) and the Git history.
+Engineering status, open hardware/environment items, and release records: [`STATUS.md`](STATUS.md), [`PUNCHLIST.md`](PUNCHLIST.md), and [`RELEASE_EVIDENCE.md`](RELEASE_EVIDENCE.md).

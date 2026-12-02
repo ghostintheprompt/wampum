@@ -11,7 +11,7 @@ final class SourceQuoteReviewTests: XCTestCase {
         XCTAssertEqual(review.findings.map(\.status), [.exactMatch, .notFound])
         XCTAssertEqual(review.findings[0].matchedSources, ["README.md"])
         XCTAssertTrue(review.summary.contains("1 of 2"))
-        XCTAssertTrue(review.limitation.contains("does not prove"))
+        XCTAssertTrue(review.limitation.contains("attached draft text"))
     }
 
     func testOuterQuotationMarksDoNotTurnAnExactCitationIntoAMismatch() {

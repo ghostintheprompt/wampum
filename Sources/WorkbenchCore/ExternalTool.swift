@@ -12,7 +12,7 @@ import CryptoKit
 ///   2. `ToolReceipt` — a hashed record of exactly what was invoked and what came back, so a
 ///      Phase 2 claim can cite tool evidence the same way it cites a browser capture.
 public enum ToolScopeGate {
-    /// Normalize a declared target (a URL or a bare host) to the host the scope matches on.
+    ///Normalize a declared target (a URL or a bare host) to the host the scope matches on.
     public static func host(of target: String) throws -> String {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw WorkbenchError.invalid("Empty target declared.") }
@@ -22,24 +22,38 @@ public enum ToolScopeGate {
         return host
     }
 
-    /// Authorize every declared target against the scope. Returns the normalized hosts, or
-    /// throws on the first out-of-scope target. Requiring at least one target is the caller's
-    /// decision (a read-only local action may legitimately declare none).
+    /// Authorize every declared target against the scope. Full URLs enforce scheme-default/explicit
+    /// ports and excluded RoE paths; bare hosts/IPs (including IPv6) enforce host/CIDR/TLD/window rules.
     @discardableResult
     public static func authorize(targets: [String], scope: AuthorizedScope) throws -> [String] {
         var hosts: [String] = []
         for target in targets {
-            let host = try host(of: target)
-            // Reuse the exact Phase 1 fail-closed semantics by building a host URL to authorize.
-            guard let url = URL(string: "https://\(host)") else { throw WorkbenchError.invalid("Target host is malformed: \(host)") }
-            _ = try scope.authorize(url)
-            hosts.append(host)
+            let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw WorkbenchError.invalid("Empty target declared.") }
+            if trimmed.contains("://") {
+                guard let url = URL(string: trimmed), let rawHost = url.host, !rawHost.isEmpty else {
+                    throw WorkbenchError.invalid("Target URL is malformed: \(target)")
+                }
+                let scheme = url.scheme?.lowercased()
+                let effectivePort = url.port ?? (scheme == "https" ? 443 : (scheme == "http" ? 80 : nil))
+                let authorized = try scope.authorize(url, explicitPort: effectivePort)
+                hosts.append(authorized)
+            } else {
+                let normalized = try host(of: trimmed)
+                let bracketed = (normalized.contains(":") && !normalized.hasPrefix("[")) ? "[\(normalized)]" : normalized
+                guard let url = URL(string: "https://\(bracketed)") else {
+                    throw WorkbenchError.invalid("Target host is malformed: \(normalized)")
+                }
+                _ = try scope.authorize(url)
+                hosts.append(normalized)
+            }
         }
         return hosts
     }
 }
 
 public struct ToolReceipt: Codable, Identifiable, Sendable {
+    public static let wampumEngineVersion = "wampum-2.2.0"
     public enum Outcome: String, Codable, Sendable { case planned, succeeded, failed, unknown }
     public enum OperatorDecision: String, Codable, Sendable { case operatorInitiated, exactActionApproved, reportImported }
     public let id: UUID

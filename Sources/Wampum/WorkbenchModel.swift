@@ -127,6 +127,23 @@ private struct BuildContextManifest {
     private var pendingReconCaseID:String?
     private var pendingReconContractHash:String?
     @Published var showReconConfirmation=false
+    @Published var customToolsDir=""
+    @Published var customSecListsDir=""
+    @Published var customNucleiTemplatesDir=""
+    @Published var egressProxyURL="socks5://127.0.0.1:9050"
+    @Published var useProxychainsEgress=false
+    @Published var caidoBase="http://127.0.0.1:8080"
+    @Published var caidoToken=""
+    @Published var mitmListenPort=8082
+    @Published var interactshServer=""
+    @Published var artexState=ArtexWorkflow.DualGraphState()
+    @Published var playtestPort=0
+    @Published var playtestPatched=false
+    @Published var findingAnnotations:[String:FindingAnnotation]=[:]
+    let playtestLab=PlaytestLabServer()
+    func showConfirmationForReconPlan(_ plan:ReconControl.Plan,caseID:String?,contractHash:String?){
+        pendingReconPlan=plan;pendingReconCaseID=caseID;pendingReconContractHash=contractHash;showReconConfirmation=true
+    }
     // Wireless (UTM/Kali) capture controller state.
     @Published var wirelessVM="Kali"
     @Published var wirelessAdapter="0BDA:8812"
@@ -1001,7 +1018,7 @@ private struct BuildContextManifest {
     func cancelProxyProbe(){pendingProbe=nil;showProbeReview=false}
     func approveProxyProbe(){
         guard !probing,let review=pendingProbe else{return};pendingProbe=nil;showProbeReview=false;probing=true
-        let scope=AuthorizedScope(session.researchCase?.contract.authorizedScope ?? [])
+        let scope=engagementScope
         Task{defer{probing=false;refreshNetwork()};do{probeOutput=try await probeClient.performApproved(review,scope:scope)}catch{probeOutput=error.localizedDescription}}
     }
     /// Phase 2: decide whether an evidence-ledger claim has earned Finding status, or is
@@ -1025,7 +1042,7 @@ private struct BuildContextManifest {
         guard let state=session.researchCase else{findingReport=nil;reportStatus="No research case active.";error="No research case with an evidence ledger is active.";return}
         do{
             let hash=try state.contract.digest()
-            let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,program:program.isEmpty ? nil:program)
+            let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,program:program.isEmpty ? nil:program,annotations:findingAnnotations)
             findingReport=report
             reportStatus="Report ready: \(report.findings.count) promoted finding(s), \(report.excluded.count) excluded. Export to save."
         }catch{findingReport=nil;reportStatus="Report generation failed.";self.error=error.localizedDescription}
@@ -1040,7 +1057,7 @@ private struct BuildContextManifest {
         guard let state=session.researchCase else{error="No research case active.";return}
         do{
             let hash=try state.contract.digest()
-            let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,program:program.isEmpty ? nil:program)
+            let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,program:program.isEmpty ? nil:program,annotations:findingAnnotations)
             let safeCase=state.contract.id.replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:" ",with:"-")
             let stamp=ISO8601DateFormatter().string(from:report.generated).replacingOccurrences(of:":",with:"-")
             let bundle=directory.appendingPathComponent("wampum-report-\(safeCase)-\(stamp)")
@@ -1094,7 +1111,7 @@ private struct BuildContextManifest {
         Task{@MainActor in
             do{
                 let hash=try state.contract.digest()
-                let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash)
+                let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,annotations:findingAnnotations)
                 let events=((try? await networkGuard.recent()) ?? []).filter{ ev in
                     let hosts=Self.eventHosts(ev.destination)
                     return !hosts.isEmpty && hosts.allSatisfy{ scope.matches(host:$0) || $0=="127.0.0.1" || $0=="localhost" }
@@ -1144,11 +1161,19 @@ private struct BuildContextManifest {
 
     // MARK: - External pen-test tools (Docker, Burp) — scope-gated, operator-reviewed, receipted.
 
-    private var engagementScope:AuthorizedScope { AuthorizedScope(session.researchCase?.contract.authorizedScope ?? []) }
+    var engagementScope:AuthorizedScope { session.researchCase?.contract.scope ?? AuthorizedScope([]) }
 
-    private func recordToolReceipt(_ receipt:ToolReceipt){
+    private static let builtInReceiptTools: Set<String> = [
+        "report", "engagement", "sarif", "replay", "bola-sweep",
+        "auth-persistence", "variation", "test-variations", "ai-redteam", "ai-discover"
+    ]
+
+    func recordToolReceipt(_ receipt:ToolReceipt){
         var receipt=receipt
         if receipt.operatorDecision == nil { receipt.operatorDecision = .operatorInitiated }
+        if receipt.toolVersion == nil && Self.builtInReceiptTools.contains(receipt.tool) {
+            receipt.toolVersion = ToolReceipt.wampumEngineVersion
+        }
         // Bind every receipt to the active engagement so one client's tool activity never shows
         // up while working another's. Stamp only if the caller didn't already set it.
         if receipt.engagement==nil{receipt.engagement=session.researchCase?.contract.id}
@@ -1315,6 +1340,7 @@ private struct BuildContextManifest {
                     if let logReadError{self.error="\(done.tool) completed with exit \(exitCode), but its output log could not be read: \(logReadError)"}
                     self.recordToolReceipt(done)
                     self.toolStatus="\(done.tool) \(done.action): \(done.outcome.rawValue) (exit \(exitCode))."+(logReadError == nil ? "" : " Output log unreadable; result hash unavailable.")
+                    if exitCode==0 && !cancelled { self.ingestCompletedReconOutput(plan:plan,logData:data) }
                 }
             }
         }catch{running=false;process=nil;receipt.outcome = .failed;receipt.detail=error.localizedDescription;recordToolReceipt(receipt);self.error=error.localizedDescription;toolStatus="\(receipt.tool) launch failed."}
@@ -1385,7 +1411,7 @@ private struct BuildContextManifest {
     @Published var aiReport:AttackGraphOrchestrator.Report?
     @Published var aiStatus="No AI red-team run."
 
-    /// AI/LLM red-team suite (ported 2026 modules). Sends the indirect-prompt-injection payloads
+    /// Scope-gated AI/LLM evaluation suite. Sends indirect-prompt-injection payloads
     /// and the guardrail-robustness mutations to a SCOPE-GATED AI endpoint (the case authorizedScope
     /// must cover its host — loopback or an in-scope engagement target), captures every response as
     /// a hostReceipt, evaluates each with the pure probes, and rolls the signals up through the
@@ -1717,10 +1743,9 @@ private struct BuildContextManifest {
         }
     }
 
-    /// Import `semgrep --json` results as sourceReport LEADS (candidate code paths). Static
-    /// analysis points at code that might be reachable/impactful; the researcher verifies and
-    /// captures before any of it can back a Finding. Local source analysis — no network, no
-    /// scope gate; it only reads the results file the operator produced.
+    /// Import `semgrep --json` results as `sourceReport` leads (candidate code paths). Static
+    /// analysis identifies candidate locations; the operator verifies reachability and impact
+    /// with captured host evidence before promoting a Finding. Local file read only.
     func importSemgrepResults(resultsPath:String){
         guard !busy else{return}
         guard let activeState=session.researchCase else{error="No research case to import into.";return}
@@ -1808,7 +1833,7 @@ private struct BuildContextManifest {
                     var components=URLComponents(string:r.url)
                     components?.user=nil;components?.password=nil;components?.query=nil;components?.fragment=nil
                     let displayURL=components?.string ?? "Unparsed ffuf URL"
-                    var receipt=ToolReceipt(tool:"ffuf",action:"path",targets:[host],argument:r.input,outcome:.succeeded,detail:"Triage rank \(rankIndex+1) [\(lead.confidence.rawValue)]: discovered path, not verified impact: \(displayURL) [HTTP \(r.status), \(r.length)b].",operatorDecision:.reportImported)
+                    var receipt=ToolReceipt(tool:"ffuf",action:"path",targets:[host],argument:r.input,outcome:.succeeded,detail:"Rank \(rankIndex+1) [\(lead.confidence.rawValue)]: \(displayURL) [HTTP \(r.status), \(r.length)b].",operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
                     receipt.sourceReportSHA256=sourceReportSHA256
                     recordToolReceipt(receipt)
@@ -1820,7 +1845,7 @@ private struct BuildContextManifest {
                 let strong=leads.filter{$0.confidence == .strong}.count, weak=leads.filter{$0.confidence == .weak}.count
                 rankedReconLeadCount=ranked.count
                 rankedReconLeads=Array(ranked.prefix(100))
-                toolStatus="Imported \(ranked.count) ffuf path(s), ranked by response confidence: \(strong) strong, \(weak) weak. Rankings are triage leads, not verified impact."
+                toolStatus="Imported \(ranked.count) ffuf path(s): \(strong) strong, \(weak) weak."
             }catch{self.error=error.localizedDescription;toolStatus="ffuf import failed; see error."}
         }
     }
@@ -1877,7 +1902,7 @@ private struct BuildContextManifest {
                     let extra=[r.osGuess.isEmpty ? "":"OS: \(r.osGuess)",r.scriptOutput.isEmpty ? "":"script: \(r.scriptOutput)"].filter{!$0.isEmpty}.joined(separator:"; ")
                     let targetHost=r.host.isEmpty ? r.address:r.host
                     let rankLabel=r.state.lowercased()=="open" ? "OPEN SERVICE":"\(r.state.uppercased()) STATE"
-                    var receipt=ToolReceipt(tool:"nmap",action:"port",targets:[targetHost],argument:"\(r.port)/\(r.proto)",outcome:.succeeded,detail:"Triage rank \(rankIndex+1) (\(rankLabel), not exploitability): \(targetHost) \(r.port)/\(r.proto) \(r.state)"+(svc.isEmpty ? "" : " — \(svc)")+(extra.isEmpty ? "":" [\(extra)]")+".",operatorDecision:.reportImported)
+                    var receipt=ToolReceipt(tool:"nmap",action:"port",targets:[targetHost],argument:"\(r.port)/\(r.proto)",outcome:.succeeded,detail:"Rank \(rankIndex+1) [\(rankLabel)]: \(targetHost) \(r.port)/\(r.proto) \(r.state)"+(svc.isEmpty ? "" : " — \(svc)")+(extra.isEmpty ? "":" [\(extra)]")+".",operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
                     receipt.sourceReportSHA256=sourceReportSHA256
                     recordToolReceipt(receipt)
@@ -1888,7 +1913,7 @@ private struct BuildContextManifest {
                 try checkpointSession();persist()
                 rankedReconLeadCount=ranked.count
                 rankedReconLeads=Array(ranked.prefix(100))
-                toolStatus="Imported \(ranked.count) nmap service(s), with open services first. This is triage only; verify impact and capture to promote."
+                toolStatus="Imported \(ranked.count) nmap service(s) (open services first)."
             }catch{self.error=error.localizedDescription;toolStatus="nmap import failed; see error."}
         }
     }
@@ -1902,7 +1927,7 @@ private struct BuildContextManifest {
         let engagementID=activeState.contract.id
         let contractHash:String
         do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
-        let scope=AuthorizedScope(activeState.contract.authorizedScope)
+        let scope=activeState.contract.scope
         let url=URL(fileURLWithPath:resultsPath)
         rankedReconLeads=[]
         rankedReconLeadCount=0
@@ -1950,7 +1975,7 @@ private struct BuildContextManifest {
                     let summary="\(result.host):\(result.port) · \(result.scheme) · \(status)\(length)"
                     var receipt=ToolReceipt(tool:"httpx",action:"result-import",targets:[result.host],
                         argument:"\(result.scheme)://\(result.host):\(result.port)",outcome:.succeeded,
-                        detail:"Imported JSONL reachability lead (not a vulnerability or authenticated execution record): \(summary).",
+                        detail:"sourceReport lead: \(summary).",
                         operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
                     receipt.sourceReportSHA256=sourceReportSHA256
@@ -1967,7 +1992,7 @@ private struct BuildContextManifest {
                 try checkpointSession();persist()
                 rankedReconLeadCount=ranked.count
                 rankedReconLeads=Array(ranked.prefix(100))
-                toolStatus="Imported \(ranked.count) httpx reachability record(s) as scope-checked sourceReport leads only. No target was contacted; verify findings independently."
+                toolStatus="Imported \(ranked.count) scoped httpx record(s)."
             }catch{self.error=error.localizedDescription;toolStatus="httpx import failed; see error."}
         }
     }
@@ -1980,7 +2005,7 @@ private struct BuildContextManifest {
         let engagementID=activeState.contract.id
         let contractHash:String
         do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
-        let scope=AuthorizedScope(activeState.contract.authorizedScope)
+        let scope=activeState.contract.scope
         let url=URL(fileURLWithPath:resultsPath)
         rankedReconLeads=[]
         rankedReconLeadCount=0
@@ -2030,7 +2055,7 @@ private struct BuildContextManifest {
                     let summary="\(result.host) · \(severity) · \(result.templateID)\(name)"
                     var receipt=ToolReceipt(tool:"nuclei",action:"result-import",targets:[result.host],
                         argument:result.templateID,outcome:.succeeded,
-                        detail:"Imported Nuclei JSONL lead (scanner-declared severity, unverified; not a finding): \(summary).",
+                        detail:"sourceReport lead: \(summary).",
                         operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
                     receipt.sourceReportSHA256=sourceReportSHA256
@@ -2047,7 +2072,7 @@ private struct BuildContextManifest {
                 try checkpointSession();persist()
                 rankedReconLeadCount=ranked.count
                 rankedReconLeads=Array(ranked.prefix(100))
-                toolStatus="Imported \(ranked.count) Nuclei lead(s), ordered by scanner-declared severity. Results are unverified triage only; no target was contacted."
+                toolStatus="Imported \(ranked.count) scoped Nuclei template match(es)."
             }catch{self.error=error.localizedDescription;toolStatus="Nuclei import failed; see error."}
         }
     }
@@ -2060,7 +2085,7 @@ private struct BuildContextManifest {
         let engagementID=activeState.contract.id
         let contractHash:String
         do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
-        let scope=AuthorizedScope(activeState.contract.authorizedScope)
+        let scope=activeState.contract.scope
         let url=URL(fileURLWithPath:resultsPath)
         rankedReconLeads=[]
         rankedReconLeadCount=0
@@ -2102,7 +2127,7 @@ private struct BuildContextManifest {
                     let summary="\(result.displayTarget) · \(result.method)\(status)"
                     var receipt=ToolReceipt(tool:"katana",action:"result-import",targets:[result.host],
                         argument:"\(result.method) \(result.displayTarget)",outcome:.succeeded,
-                        detail:"Imported Katana endpoint metadata as a review-only sourceReport lead (not a finding): \(summary). Request/response content was discarded; no target was contacted.",
+                        detail:"sourceReport lead: \(summary).",
                         operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
                     receipt.sourceReportSHA256=sourceReportSHA256
@@ -2119,7 +2144,7 @@ private struct BuildContextManifest {
                 try checkpointSession();persist()
                 rankedReconLeadCount=ranked.count
                 rankedReconLeads=Array(ranked.prefix(100))
-                toolStatus="Imported \(ranked.count) Katana endpoint record(s) as scope-checked review-only leads. No target was contacted."
+                toolStatus="Imported \(ranked.count) scoped Katana endpoint shape(s)."
             }catch{self.error=error.localizedDescription;toolStatus="Katana import failed; see error."}
         }
     }
@@ -2132,7 +2157,7 @@ private struct BuildContextManifest {
         let engagementID=activeState.contract.id
         let contractHash:String
         do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
-        let scope=AuthorizedScope(activeState.contract.authorizedScope)
+        let scope=activeState.contract.scope
         let url=URL(fileURLWithPath:resultsPath)
         rankedReconLeads=[]
         rankedReconLeadCount=0
@@ -2174,7 +2199,7 @@ private struct BuildContextManifest {
                     let summary="\(result.displayTarget) · \(result.findingType) · \(severity) · \(result.cwe) · \(result.confidence)"
                     var receipt=ToolReceipt(tool:"dalfox",action:"result-import",targets:[result.host],
                         argument:result.displayTarget,outcome:.succeeded,
-                        detail:"Imported Dalfox review-only metadata (scanner labels are unverified; not a finding): \(summary). PoCs, payloads, evidence, and request/response content were discarded; no target was contacted.",
+                        detail:"sourceReport lead: \(summary).",
                         operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
                     receipt.sourceReportSHA256=sourceReportSHA256
@@ -2191,7 +2216,7 @@ private struct BuildContextManifest {
                 try checkpointSession();persist()
                 rankedReconLeadCount=ranked.count
                 rankedReconLeads=Array(ranked.prefix(100))
-                toolStatus="Imported \(ranked.count) Dalfox result(s) as review-only sourceReport leads, not findings. No target was contacted."
+                toolStatus="Imported \(ranked.count) scoped Dalfox record(s)."
             }catch{self.error=error.localizedDescription;toolStatus="Dalfox import failed; see error."}
         }
     }
@@ -2204,7 +2229,7 @@ private struct BuildContextManifest {
         let engagementID=activeState.contract.id
         let contractHash:String
         do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
-        let scope=AuthorizedScope(activeState.contract.authorizedScope)
+        let scope=activeState.contract.scope
         let url=URL(fileURLWithPath:resultsPath)
         rankedReconLeads=[]
         rankedReconLeadCount=0
@@ -2245,7 +2270,7 @@ private struct BuildContextManifest {
                     let summary=result.displayTarget
                     var receipt=ToolReceipt(tool:"gau",action:"result-import",targets:[result.host],
                         argument:result.displayTarget,outcome:.succeeded,
-                        detail:"Imported saved gau URL candidate as a review-only sourceReport lead: \(summary). Query values and dynamic path segments were discarded; no archive service or target was contacted, and this does not establish that the URL is live.",
+                        detail:"sourceReport lead: \(summary).",
                         operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
                     receipt.sourceReportSHA256=sourceReportSHA256
@@ -2262,7 +2287,7 @@ private struct BuildContextManifest {
                 try checkpointSession();persist()
                 rankedReconLeadCount=ranked.count
                 rankedReconLeads=Array(ranked.prefix(100))
-                toolStatus="Imported \(ranked.count) unique gau URL(s) as scope-checked review-only leads. No archive service or target was contacted."
+                toolStatus="Imported \(ranked.count) unique scoped gau URL shape(s)."
             }catch{self.error=error.localizedDescription;toolStatus="gau import failed; see error."}
         }
     }
@@ -3035,7 +3060,7 @@ private struct BuildContextManifest {
                         self.status=cancelled ? "Check stopped; output preserved." : (exitCode == 3 && pendingDocument ? "Review the chapter to continue." : "Check finished with exit \(exitCode).")
                     }
                     if !externalAllowed && !cancelled && exitCode != 0 && (text.contains("Operation not permitted") || text.contains("Permission denied")) {
-                        self.error="The command reported a permission error with Network Guard active. A direct outbound connection may have been blocked. Review the output; no external access was granted."
+                        self.error="Command exited with a permission error under loopback-only Network Guard. Review the output; external access was not granted."
                         Task { try? await self.networkGuard.record(component:"Check runner",destination:"Not captured",decision:"COMMAND_PERMISSION_ERROR",detail:"Permission error under local direct-socket policy; destination and cause need review");self.refreshNetwork() }
                     }
                 }

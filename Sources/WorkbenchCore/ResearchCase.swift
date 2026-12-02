@@ -9,18 +9,57 @@ public struct ResearchCaseContract: Codable, Sendable, Equatable {
     public var allowedActions: [String]
     public var requiredUnits: [String]
     public var rubricSHA256: String
-    /// Operator-authorized outward hosts (bug-bounty program scope). Empty means no
-    /// outward target is authorized — Phase 1 scope gating is fail-closed on this field.
+    /// Operator-authorized outward hosts (bug-bounty / engagement program scope). Empty means no
+    /// outward host is authorized unless `allowedCIDRs` authorizes an IP range.
     public var authorizedScope: [String]
-    /// Operator-authorized wireless targets (RF rules of engagement). Empty means no
-    /// wireless capture is authorized — the capture controller is fail-closed on this.
+    /// Optional authorized IPv4/IPv6 CIDR ranges (e.g. `127.0.0.1/32`, `10.20.0.0/24`).
+    public var allowedCIDRs: [String]
+    /// Optional permitted ports. Empty means all ports on authorized hosts are permitted.
+    public var allowedPorts: [Int]
+    /// Optional excluded destructive path prefixes (e.g. `/admin/delete`, `/billing/charge`).
+    public var excludedPaths: [String]
+    /// Optional ISO-8601 engagement start/end window.
+    public var validFrom: String?
+    public var validUntil: String?
+    /// Operator-authorized wireless targets (RF rules of engagement).
     public var wirelessScope: [WirelessTarget]
-    public init(id: String, objective: String, roles: [String], allowedActions: [String], requiredUnits: [String], rubricSHA256: String, authorizedScope: [String] = [], wirelessScope: [WirelessTarget] = []) {
-        self.id = id; self.objective = objective; self.roles = roles
-        self.allowedActions = allowedActions; self.requiredUnits = requiredUnits; self.rubricSHA256 = rubricSHA256
-        self.authorizedScope = authorizedScope; self.wirelessScope = wirelessScope
+
+    public init(
+        id: String,
+        objective: String,
+        roles: [String],
+        allowedActions: [String],
+        requiredUnits: [String],
+        rubricSHA256: String,
+        authorizedScope: [String] = [],
+        wirelessScope: [WirelessTarget] = [],
+        allowedCIDRs: [String] = [],
+        allowedPorts: [Int] = [],
+        excludedPaths: [String] = [],
+        validFrom: String? = nil,
+        validUntil: String? = nil
+    ) {
+        self.id = id
+        self.objective = objective
+        self.roles = roles
+        self.allowedActions = allowedActions
+        self.requiredUnits = requiredUnits
+        self.rubricSHA256 = rubricSHA256
+        self.authorizedScope = authorizedScope
+        self.wirelessScope = wirelessScope
+        self.allowedCIDRs = allowedCIDRs
+        self.allowedPorts = allowedPorts
+        self.excludedPaths = excludedPaths
+        self.validFrom = validFrom
+        self.validUntil = validUntil
     }
-    private enum CodingKeys: String, CodingKey { case id, objective, roles, allowedActions, requiredUnits, rubricSHA256, authorizedScope, wirelessScope }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, objective, roles, allowedActions, requiredUnits, rubricSHA256
+        case authorizedScope, wirelessScope
+        case allowedCIDRs, allowedPorts, excludedPaths, validFrom, validUntil
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -29,10 +68,15 @@ public struct ResearchCaseContract: Codable, Sendable, Equatable {
         allowedActions = try c.decode([String].self, forKey: .allowedActions)
         requiredUnits = try c.decode([String].self, forKey: .requiredUnits)
         rubricSHA256 = try c.decode(String.self, forKey: .rubricSHA256)
-        // Backward compatible: legacy contracts without the keys decode to empty scopes.
         authorizedScope = try c.decodeIfPresent([String].self, forKey: .authorizedScope) ?? []
         wirelessScope = try c.decodeIfPresent([WirelessTarget].self, forKey: .wirelessScope) ?? []
+        allowedCIDRs = try c.decodeIfPresent([String].self, forKey: .allowedCIDRs) ?? []
+        allowedPorts = try c.decodeIfPresent([Int].self, forKey: .allowedPorts) ?? []
+        excludedPaths = try c.decodeIfPresent([String].self, forKey: .excludedPaths) ?? []
+        validFrom = try c.decodeIfPresent(String.self, forKey: .validFrom)
+        validUntil = try c.decodeIfPresent(String.self, forKey: .validUntil)
     }
+
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
@@ -41,14 +85,31 @@ public struct ResearchCaseContract: Codable, Sendable, Equatable {
         try c.encode(allowedActions, forKey: .allowedActions)
         try c.encode(requiredUnits, forKey: .requiredUnits)
         try c.encode(rubricSHA256, forKey: .rubricSHA256)
-        // Omit when empty so legacy contract digests and ledger bindings stay stable.
+        // Omit optional RoE keys when empty so legacy contract digests and ledger bindings stay byte-identical.
         if !authorizedScope.isEmpty { try c.encode(authorizedScope, forKey: .authorizedScope) }
         if !wirelessScope.isEmpty { try c.encode(wirelessScope, forKey: .wirelessScope) }
+        if !allowedCIDRs.isEmpty { try c.encode(allowedCIDRs, forKey: .allowedCIDRs) }
+        if !allowedPorts.isEmpty { try c.encode(allowedPorts, forKey: .allowedPorts) }
+        if !excludedPaths.isEmpty { try c.encode(excludedPaths, forKey: .excludedPaths) }
+        if let validFrom, !validFrom.isEmpty { try c.encode(validFrom, forKey: .validFrom) }
+        if let validUntil, !validUntil.isEmpty { try c.encode(validUntil, forKey: .validUntil) }
     }
-    /// The parsed, fail-closed authorization boundary built from `authorizedScope`.
-    public var scope: AuthorizedScope { AuthorizedScope(authorizedScope) }
+
+    /// The parsed, fail-closed authorization boundary built from `authorizedScope` and engagement RoE fields.
+    public var scope: AuthorizedScope {
+        AuthorizedScope(
+            authorizedScope,
+            allowedCIDRs: allowedCIDRs,
+            allowedPorts: allowedPorts,
+            excludedPaths: excludedPaths,
+            validFrom: validFrom,
+            validUntil: validUntil
+        )
+    }
+
     /// The parsed, fail-closed RF rules of engagement built from `wirelessScope`.
     public var wireless: WirelessScope { WirelessScope(wirelessScope) }
+
     public func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 128, !objective.isEmpty,
               !roles.isEmpty, !allowedActions.isEmpty, !requiredUnits.isEmpty,
@@ -61,13 +122,16 @@ public struct ResearchCaseContract: Codable, Sendable, Equatable {
         for entry in authorizedScope where !AuthorizedScope.isValidEntry(AuthorizedScope.normalize(entry)) {
             throw WorkbenchError.invalid("Authorized scope entry is not a valid in-scope host or wildcard: \(entry)")
         }
+        try scope.validate()
         try WirelessScope(wirelessScope).validate()
         guard try encoded().count <= 16_384 else { throw WorkbenchError.invalid("Case contract exceeds its size limit.") }
     }
+
     private func encoded() throws -> Data {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(self)
     }
+
     public func digest() throws -> String { try validate(); return Self.hash(try encoded()) }
     static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
 }
@@ -104,7 +168,6 @@ public struct ResearchCaseState: Codable, Sendable {
                   ResearchCaseContract.hash(Data(source.extractedText.utf8)) == source.extractedTextSHA256 else {
                 throw WorkbenchError.invalid("Case source changed; capture and review it again.")
             }
-            // A bounded excerpt is explicitly partial. Full source coverage needs section allocation.
             let windows = try source.windows(maxUTF8Bytes: 2048)
             selected.append(["path": source.original.canonicalPath, "sha256": hash,
                              "extractedSHA256": source.extractedTextSHA256,
@@ -128,7 +191,6 @@ public struct ResearchCaseState: Codable, Sendable {
         guard context.utf8.count <= 32_768 else { throw WorkbenchError.invalid("Case context exceeds its bounded request allocation. Reduce approved memory or source selection explicitly.") }
         return context
     }
-    /// Selection editor conflict token. It deliberately does not require the old request to fit.
     public func sourceSelectionRevision() throws -> String {
         struct Revision: Encodable {
             let contract: String; let originals: [ResearchSourceIdentity]; let extracted: [String]

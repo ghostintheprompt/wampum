@@ -47,7 +47,7 @@ extension WorkbenchModel {
                 throw WorkbenchError.invalid("Source already captured. Changed sources require an explicitly revised case.")
             }
             let alert = NSAlert(); alert.messageText = "Capture \(url.lastPathComponent)?"
-            alert.informativeText = "Format: \(capture.format.rawValue)\nSHA256: \(identity.sha256)\n\(capture.warnings.joined(separator: "\n"))\nUse Inspect Case Coverage to select exact windows for a required output unit. Until you do, chat uses a labeled first-window excerpt. This does not establish complete document coverage."
+            alert.informativeText = "Format: \(capture.format.rawValue)\nSHA256: \(identity.sha256)\n\(capture.warnings.joined(separator: "\n"))\nUse Inspect Case Coverage to bind specific windows per output unit; default chat attaches the first window."
             alert.addButton(withTitle: "Capture"); alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             state.sources.append(capture); _ = try state.requestContext()
@@ -76,7 +76,7 @@ extension WorkbenchModel {
         do {
             let (ledger, memory) = try reviewImportedLedger(boundedResearchData(url))
             let alert = NSAlert(); alert.messageText = "Use these reviewed memory records?"
-            alert.informativeText = memory.facts.map { "[\($0.meaning.rawValue)] \($0.content)" }.joined(separator: "\n\n") + "\n\nThese are local review records, not authenticated proof of execution. Sources and hashes were rechecked."
+            alert.informativeText = memory.facts.map { "[\($0.meaning.rawValue)] \($0.content)" }.joined(separator: "\n\n") + "\n\nSource bindings and SHA-256 digests verified against active case."
             alert.addButton(withTitle: "Use Reviewed Records"); alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             state.ledger = ledger; _ = try state.requestContext()

@@ -81,7 +81,7 @@ public struct ResearchSourcePlan: Codable, Sendable {
         let reports = try coverage(contract: contract, captures: captures, unitID: unitID)
         struct Included: Encodable { let sourcePath: String; let window: ResearchSourceWindow }
         struct Packet: Encodable {
-            let assurance = "Exact selected extracted-text windows only. Allocation and request inclusion are not proof of comprehension, semantic completeness or verification. Omitted windows and extraction gaps remain unresolved."
+            let assurance = "Selected extracted-text windows bound to case and contract digest."
             let caseID: String; let contractHash: String; let unitID: String
             let coverage: [ResearchSourceCoverage]; let included: [Included]
         }

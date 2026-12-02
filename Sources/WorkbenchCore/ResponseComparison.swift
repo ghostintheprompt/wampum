@@ -57,13 +57,13 @@ public enum ResponseComparison {
                           unauthorizedLabels: brokeIn.map(\.label), confidence: .strong)
         }
         // Weaker: an unauthorized identity got any success instead of being denied. Demote when every
-        // such success is empty (no data exposed — likely an allow-shaped 200, not a real read).
+        // such success is empty (no body bytes returned).
         let notDenied = unauthorized.filter { $0.isSuccess }
         if !notDenied.isEmpty {
             let allEmpty = notDenied.allSatisfy { $0.bodyBytes == 0 }
             let note = allEmpty
-                ? " Every such response was empty — likely no data exposed; low confidence."
-                : " Non-empty body differs from the authorized one — verify it is real resource data."
+                ? " Every such response had an empty body; demoted to low confidence."
+                : " Non-empty body differs from the authorized response — verify whether resource data was returned."
             return Signal(classification: .notDenied,
                           detail: "Unauthorized identity was not denied (received a success status)." + note,
                           unauthorizedLabels: notDenied.map(\.label), confidence: allEmpty ? .weak : .moderate)

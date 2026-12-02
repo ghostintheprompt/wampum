@@ -35,6 +35,7 @@ enum OfflineReportImportSupport {
             throw WorkbenchError.invalid("\(source) line \(line) has an invalid port.")
         }
 
+        let canonicalPath = try canonicalizePathForScope(components.percentEncodedPath, source: source, line: line)
         var authority = URLComponents()
         authority.scheme = scheme
         authority.host = rawHost
@@ -42,9 +43,27 @@ enum OfflineReportImportSupport {
         guard let authorizationURL = authority.url else {
             throw WorkbenchError.invalid("\(source) line \(line) has a malformed host.")
         }
-        let host = try scope.authorize(authorizationURL).lowercased()
+        let host = try scope.authorize(authorizationURL, explicitPort: port, explicitPath: canonicalPath).lowercased()
         let pathShape = try sanitizedPathShape(components.percentEncodedPath, source: source, line: line)
         return ScopedReportTarget(host: host, scheme: scheme, port: port, pathShape: pathShape)
+    }
+
+    private static func canonicalizePathForScope(_ encodedPath: String, source: String, line: Int) throws -> String {
+        if encodedPath.isEmpty { return "/" }
+        let lowered = encodedPath.lowercased()
+        if lowered.contains("%2f") || lowered.contains("%5c") || lowered.contains("%00") {
+            throw WorkbenchError.invalid("\(source) line \(line) contains ambiguous encoded path separators.")
+        }
+        guard let decoded = encodedPath.removingPercentEncoding else {
+            throw WorkbenchError.invalid("\(source) line \(line) has an invalid encoded path.")
+        }
+        var stack: [String] = []
+        for seg in decoded.split(separator: "/", omittingEmptySubsequences: true) {
+            if seg == "." { continue }
+            if seg == ".." { _ = stack.popLast(); continue }
+            stack.append(String(seg))
+        }
+        return "/" + stack.joined(separator: "/")
     }
 
     static func statusCode(_ value: Any?, source: String, line: Int) throws -> Int? {

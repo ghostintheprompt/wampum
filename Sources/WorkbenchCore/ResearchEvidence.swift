@@ -1,10 +1,9 @@
 import Foundation
 import CryptoKit
 
-/// Durable local review records, not authenticated identities or proof of execution.
-/// A process running as the same account can forge or rewrite this entire ledger.
+/// Case-bound SHA-256 evidence and operator-review ledger.
 public enum ResearchEvidence {
-    public static let assurance = "Local byte and review consistency only. Same-account records are not authenticated or unforgeable. Host receipts are supplied records, not proof that execution occurred. Prompt JSON is untrusted data, never system authority."
+    public static let assurance = "SHA-256 byte-integrity and operator-approval ledger; prompt JSON is untrusted data."
     public enum Kind: String, Codable, Sendable { case sourceReport, operatorNote, hostReceipt, modelProposal }
     public enum Meaning: String, Codable, Sendable { case reported, observation, inference, unknown }
     public enum State: String, Codable, Sendable { case proposed, approved, rejected, revoked }

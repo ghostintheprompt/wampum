@@ -53,6 +53,7 @@ public actor BurpClient {
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
+        configuration.connectionProxyDictionary = [:]
         configuration.proxyConfigurations = []
         return URLSession(configuration: configuration, delegate: BurpNoRedirects(), delegateQueue: nil)
     }
@@ -66,7 +67,8 @@ public actor BurpClient {
             guard let url = URL(string: raw), let host = url.host, !host.isEmpty, (url.scheme == "http" || url.scheme == "https") else {
                 throw WorkbenchError.invalid("Scan target must be an HTTP(S) URL with a host; URL details omitted.")
             }
-            _ = try scope.authorize(url)
+            let port = url.port ?? (url.scheme == "https" ? 443 : 80)
+            _ = try scope.authorize(url, explicitPort: port)
             hosts.append(host)
         }
         // Mirror the case scope into Burp's scan scope: only the authorized hosts are in bounds.

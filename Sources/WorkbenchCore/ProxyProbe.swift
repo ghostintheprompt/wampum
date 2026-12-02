@@ -36,9 +36,10 @@ public actor ProxyProbeClient {
     public init(guardrail:NetworkGuard){self.guardrail=guardrail}
     public func performApproved(_ review:ProxyProbeReview,scope:AuthorizedScope)async throws->String {
         guard used.insert(review.id).inserted else{throw WorkbenchError.invalid("This approval has already been used. Prepare a new request.")}
-        let destination="https://\(review.url.host!):\(review.url.port ?? 443)"
-        // Phase 1 scope gate: a probe is always outward, so the host must be operator-authorized.
-        do {_=try scope.authorize(review.url)}
+        let effectivePort = review.url.port ?? 443
+        let destination="https://\(review.url.host!):\(effectivePort)"
+        // Phase 1 scope gate: a probe is always outward, so host, port, path, TLD, and window must be authorized.
+        do {_=try scope.authorize(review.url, explicitPort: effectivePort)}
         catch {try? await guardrail.record(component:"Approved proxy probe",destination:destination,decision:"SCOPE_BLOCKED",detail:(error as? WorkbenchError)?.errorDescription ?? "outside authorized scope");throw error}
         try await guardrail.record(component:"Approved proxy probe",destination:destination,decision:"PROXY_HEAD_APPROVED_ONCE",detail:"via \(review.proxy.description); host in authorized scope; no direct fallback; no project context attached")
         let configuration=URLSessionConfiguration.ephemeral

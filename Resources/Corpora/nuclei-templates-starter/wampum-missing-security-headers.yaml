@@ -1,0 +1,18 @@
+id: wampum-missing-security-headers
+
+info:
+  name: Missing Baseline HTTP Security Headers
+  author: wampum-curated
+  severity: info
+  description: Passive GET check for missing Content-Security-Policy or X-Content-Type-Options headers.
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+    matchers-condition: or
+    matchers:
+      - type: dsl
+        dsl:
+          - "!contains(tolower(all_headers), 'content-security-policy')"
+          - "!contains(tolower(all_headers), 'x-content-type-options')"

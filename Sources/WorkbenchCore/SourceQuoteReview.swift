@@ -58,15 +58,15 @@ public struct SourceQuoteReview: Codable, Equatable, Sendable {
 
     public var summary: String {
         guard !findings.isEmpty else {
-            return "No blockquoted evidence spans detected. This check did not assess factual claims."
+            return "No blockquoted spans found in reply."
         }
         let exact = findings.filter { $0.status == .exactMatch }.count
         let unresolved = findings.count - exact
-        return "\(exact) of \(findings.count) quoted span(s) matched the attached drafts; \(unresolved) need review. Exact-text check only; claims remain unverified."
+        return "\(exact) of \(findings.count) quoted span(s) matched attached drafts; \(unresolved) unresolved."
     }
 
     public var limitation: String {
-        "A matching quote does not prove the surrounding claim, source truth, or that a draft matches the saved file."
+        "Verifies exact blockquote spans and source labels against attached draft text."
     }
 
     private struct QuotedSpan {

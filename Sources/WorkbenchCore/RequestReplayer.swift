@@ -42,6 +42,17 @@ public actor RequestReplayer {
 
     static let allowedMethods: Set<String> = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
+    public static func directSessionConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.connectionProxyDictionary = [:]
+        configuration.proxyConfigurations = []
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return configuration
+    }
+
     public func send(method rawMethod: String, url: URL, baseHeaders: [String: String] = [:], body: Data? = nil,
                      identity: ReplayIdentity, scope: AuthorizedScope, maxBody: Int = 2_097_152, timeout: TimeInterval = 20) async throws -> ReplayResult {
         let method = rawMethod.uppercased()
@@ -49,8 +60,9 @@ public actor RequestReplayer {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", url.host != nil, url.user == nil, url.password == nil else {
             throw WorkbenchError.invalid("Replay target must be an HTTP(S) URL without embedded credentials.")
         }
-        let host = try scope.authorize(url)   // fail-closed on the case scope
-        let destination = "\(scheme)://\(host):\(url.port ?? (scheme == "https" ? 443 : 80))"
+        let effectivePort = url.port ?? (scheme == "https" ? 443 : 80)
+        let host = try scope.authorize(url, explicitPort: effectivePort)   // fail-closed on host, CIDR, port, path, TLD, and window
+        let destination = "\(scheme)://\(host):\(effectivePort)"
         do {
             try await guardrail.record(component: "Request replayer", destination: destination, decision: "REPLAY_INSCOPE", detail: "\(method) as identity \(identity.label)")
         } catch { /* ledger is best-effort; scope enforcement already passed */ }
@@ -63,11 +75,7 @@ public actor RequestReplayer {
         for (k, v) in baseHeaders { request.setValue(v, forHTTPHeaderField: k) }
         for (k, v) in identity.headers { request.setValue(v, forHTTPHeaderField: k) }  // identity headers win
 
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let configuration = Self.directSessionConfiguration()
         let session = URLSession(configuration: configuration, delegate: ReplayNoRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 

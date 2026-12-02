@@ -1,0 +1,24 @@
+id: wampum-openapi-exposure
+
+info:
+  name: Exposed OpenAPI or Swagger Specification
+  author: wampum-curated
+  severity: info
+  description: Detects publicly readable OpenAPI/Swagger schema documents for attack-surface mapping.
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/openapi.json"
+      - "{{BaseURL}}/swagger.json"
+    stop-at-first-match: true
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        words:
+          - '"openapi"'
+          - '"swagger"'
+        condition: or

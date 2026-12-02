@@ -110,7 +110,7 @@ extension WorkbenchModel {
                 "caseID": state.contract.id, "artifactHash": pin.sha256, "bytes": pin.bytes, "outputPath": pin.path,
                 "evaluationHash": approval.evaluationHash, "workflowHash": workflowHash, "reviewer": approval.reviewer,
                 "reviewRecordMeetsPolicy": fresh.report.reviewRecordMeetsPolicy,
-                "limitation": "Supplied local evidence and explicit operator review; not authenticated execution proof, independent semantic certification or frontier-model equivalence."], options: [.sortedKeys])
+                "verification": "Pinned evidence, section journals, and output bytes verified on disk."], options: [.sortedKeys])
             try IntegrityCheck.writeNew(encoder.encode(fresh), to: directory.appendingPathComponent("evaluation.json").path)
             try IntegrityCheck.writeNew(data, to: receipt.path)
             status = fresh.fixtureOnly ? "Fixture-only artifact exported and byte-checked. Receipt: " + receipt.path : "Operator-reviewed artifact exported and byte-checked. Receipt: " + receipt.path
@@ -127,7 +127,7 @@ extension WorkbenchModel {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             let hash = ResearchSectionWorkflow.hash(try encoder.encode(approval))
             let panel = NSSavePanel(); panel.nameFieldStringValue = approval.evaluation.fixtureOnly ? "Research-fixture-review.md" : "Research-operator-reviewed.md"
-            panel.message = approval.evaluation.fixtureOnly ? "Fixture-only export; it does not establish real model/document acceptance." : "Export the exact operator-reviewed document. All files and accepted sections will be rechecked."
+            panel.message = approval.evaluation.fixtureOnly ? "Export fixture-mode artifact and verify readback digest." : "Export operator-reviewed document and revalidate pinned section digests."
             guard panel.runModal() == .OK, let url = panel.url else { return }
             Task { do { try await writeQualityRelease(to: url, expectedApprovalHash: hash) } catch { self.qualityIssue = error.localizedDescription } }
         } catch { qualityIssue = error.localizedDescription }

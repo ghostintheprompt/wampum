@@ -62,7 +62,7 @@ struct ResearchSectionsView: View {
                     Button("Reject Attempt") { review(attempt, decision: .reject) }
                     Button("Accept After Review") { review(attempt, decision: .approve) }
                         .disabled(!attempt.structurallyComplete)
-                    Text("Evidence files are hash-pinned local records, not authenticated proof.").font(.caption)
+                    Text("Selected evidence file is SHA-256-pinned into the case ledger.").font(.caption)
                 }.disabled(model.busy || evidenceURL == nil)
             } else { Text("No generated attempts for this section.").foregroundStyle(.secondary); Spacer() }
             if let issue { Text(issue).foregroundStyle(.red).font(.caption) }

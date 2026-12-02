@@ -95,7 +95,7 @@ public enum BolaSweep {
             detail = "\(hits.count) cross-tenant read(s): \(parts). Confidence — " +
                 "strong \(strong.count) (owner-identical bytes; a real BOLA lead — reproduce + capture to promote), " +
                 "moderate \(moderate.count) (distinct body; verify it is the victim's data), " +
-                "weak \(weak.count) (empty or shared/boilerplate body; likely a uniform allow/deny, not a read)."
+                "weak \(weak.count) (empty or shared boilerplate body across distinct objects)."
         }
         return Signal(crossTenant: hits, detail: detail)
     }

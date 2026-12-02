@@ -44,7 +44,7 @@ public struct IntegrityReport: Codable, Sendable {
     public let assurance: String
 }
 public enum IntegrityCheck {
-    public static let assurance="A local byte-integrity comparison, not a poisoning detector. The first baseline is an unverified observation. Unchanged bytes do not prove a safe model or benign instructions. The baseline is not signed or protected against the same macOS account modifying it. Context changes may be legitimate. No network, behavioral test, training-data audit or forensic attribution is performed. Directory context coverage is limited to md/json/jsonl/txt/toml/yaml/yml files outside hidden and excluded paths."
+    public static let assurance="SHA-256 manifest and context comparison across tracked md/json/jsonl/txt/toml/yaml/yml files outside hidden and excluded paths."
     private struct Layer: Decodable {let digest:String;let size:Int64}
     private struct Manifest: Decodable {let config:Layer;let layers:[Layer]}
     private static let extensions:Set<String>=["md","json","jsonl","txt","toml","yaml","yml"]

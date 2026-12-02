@@ -42,11 +42,11 @@ struct IntegrityPanel:View {
                             Text(report.status.uppercased()).font(.system(size:18,weight:.bold,design:.monospaced))
                             Text("\(report.inspectedFiles) files read / \(report.changes.count) changes / \(report.issues.count) issues").font(.callout)
                             Text(report.checked.formatted()).font(.caption).foregroundStyle(.secondary)
-                            if report.changes.isEmpty && report.complete{Text("No differences found in this comparison. Earlier activity and unselected files are not attested.")}
+                            if report.changes.isEmpty && report.complete{Text("No differences found against the saved baseline.")}
                             ForEach(report.changes,id:\.path){change in VStack(alignment:.leading,spacing:5){Text(change.change).foregroundStyle(accent);Text(change.path).font(.system(size:11,design:.monospaced));Text("Before: "+(change.previousSHA256 ?? "not recorded"));Text("Now: "+(change.currentSHA256 ?? "not available"))}.font(.system(size:10,design:.monospaced)).textSelection(.enabled).padding(10).frame(maxWidth:.infinity,alignment:.leading).background(.white.opacity(0.04))}
                             ForEach(Array(report.issues.enumerated()),id:\.offset){_,issue in Text(issue).foregroundStyle(.orange).font(.system(size:11,design:.monospaced)).textSelection(.enabled)}
-                            DisclosureGroup("Assurance limits and baseline hash"){Text(report.assurance).font(.caption);Text(report.baselineSHA256).font(.system(size:11,design:.monospaced)).textSelection(.enabled)}
-                        }else{Text("A comparison will list changed paths and incomplete evidence here. Legitimate edits can produce changes.").foregroundStyle(.secondary)}
+                            DisclosureGroup("Scope and baseline SHA-256"){Text(report.assurance).font(.caption);Text(report.baselineSHA256).font(.system(size:11,design:.monospaced)).textSelection(.enabled)}
+                        }else{Text("Run a comparison to list modified, added, or unreadable tracked paths.").foregroundStyle(.secondary)}
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
                 }.frame(minWidth:400)
             }
@@ -57,7 +57,7 @@ struct IntegrityPanel:View {
     private var creation:some View {
         VStack(alignment:.leading,spacing:14) {
             Text("Create a separate baseline").font(.title2)
-            Text("This records the files as they are now. It does not certify them as clean. Earlier baselines stay on disk.").foregroundStyle(.secondary)
+            Text("Records current SHA-256 digests of the selected paths as a new baseline. Existing baselines remain on disk.").foregroundStyle(.secondary)
             HStack{path("Ollama model store",model.modelRoot);Spacer();Button("Choose Store…",action:model.chooseModelStore)}
             HStack{path("Exact model manifest",model.manifestPath.isEmpty ? "Not selected":model.manifestPath);Spacer();Button("Choose Manifest…",action:model.chooseManifest)}
             HStack{Text("Context files and folders").font(.headline);Spacer();Button("Add…",action:model.addContext)}

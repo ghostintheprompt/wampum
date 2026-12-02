@@ -80,7 +80,7 @@ public enum DetectionComparison {
         } else {
             let parts = changes.map { "\($0.label): \($0.from)→\($0.to)" }.joined(separator: ", ")
             var d = "\(changes.count) reaction change(s) [\(kind)]: \(parts). LEAD — verify and capture to promote."
-            if !versionMatch { d += " NOTE: the profile version differs (\(prior.profileVersion)→\(new.profileVersion)); some change may be attributable to the test definition, not the defense." }
+            if !versionMatch { d += " NOTE: profile version changed (\(prior.profileVersion)→\(new.profileVersion)); review definition diffs alongside target behavior." }
             detail = d
         }
         return Result(profileName: prior.profileName, priorEnvironment: prior.environment, newEnvironment: new.environment,

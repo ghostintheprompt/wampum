@@ -222,7 +222,7 @@ final class ReconRunAppTests: XCTestCase {
         let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "nuclei" })
         XCTAssertEqual(receipt.operatorDecision, .reportImported)
         XCTAssertEqual(receipt.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
-        XCTAssertTrue(receipt.detail.contains("unverified"))
+        XCTAssertTrue(receipt.detail.contains("sourceReport lead:"))
         XCTAssertFalse(receipt.detail.contains("secret"))
     }
 
@@ -252,8 +252,7 @@ final class ReconRunAppTests: XCTestCase {
         let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "katana" })
         XCTAssertEqual(receipt.operatorDecision, .reportImported)
         XCTAssertEqual(receipt.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
-        XCTAssertTrue(receipt.detail.contains("review-only"))
-        XCTAssertTrue(receipt.detail.contains("not a finding"))
+        XCTAssertTrue(receipt.detail.contains("sourceReport lead:"))
         XCTAssertFalse(receipt.detail.contains("hidden"))
     }
 
@@ -286,7 +285,7 @@ final class ReconRunAppTests: XCTestCase {
         let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "dalfox" })
         XCTAssertEqual(receipt.operatorDecision, .reportImported)
         XCTAssertEqual(receipt.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
-        XCTAssertTrue(receipt.detail.contains("not a finding"))
+        XCTAssertTrue(receipt.detail.contains("sourceReport lead:"))
         XCTAssertFalse(receipt.detail.contains("payload-secret"))
     }
 
@@ -321,7 +320,7 @@ final class ReconRunAppTests: XCTestCase {
         let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "gau" })
         XCTAssertEqual(receipt.operatorDecision, .reportImported)
         XCTAssertEqual(receipt.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
-        XCTAssertTrue(receipt.detail.contains("no archive service or target was contacted"))
+        XCTAssertTrue(receipt.detail.contains("sourceReport lead:"))
         XCTAssertFalse(receipt.detail.contains("hidden"))
     }
 

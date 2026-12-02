@@ -13,7 +13,7 @@ import Foundation
 /// daemon runs — a container's own network egress is outside Wampum's control. Containment
 /// here is the declared-target scope gate, operator review and the receipt, not a sandbox.
 public enum DockerControl {
-    public static let assurance = "Wampum gates and records the docker command it issues. It does NOT contain a container's runtime network egress; the daemon, not Wampum, runs the container. Declare the engagement targets so they are scope-checked against the rules of engagement, and treat container behavior as outside this boundary."
+    public static let assurance = "Scopes and records the docker CLI command; container runtime egress is managed by the Docker daemon."
 
     /// Subcommands that can reach the network / start workloads: a declared in-scope target
     /// is required before Wampum will plan one.
@@ -58,7 +58,8 @@ public enum DockerControl {
         let plan = try CommandPlan.ownedTool(executable: executable, arguments: argv)
         let receipt = ToolReceipt(tool: "docker", action: name, targets: hosts,
                                   argument: ([executable.path] + argv).joined(separator: " "),
-                                  detail: requiresTarget(name) ? "Network-capable; container egress is outside Wampum's control." : "Local docker action.")
+                                  detail: requiresTarget(name) ? "Network-capable; container egress is outside Wampum's control." : "Local docker action.",
+                                  toolVersion: ReconControl.passiveVersion(for: executable))
         return Plan(executable: plan.executable, arguments: plan.arguments, receipt: receipt)
     }
 }

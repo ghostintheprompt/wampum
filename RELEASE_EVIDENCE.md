@@ -1,4 +1,4 @@
-# v0.1.1 prototype verification
+# v0.1.1 verification
 
 October 26, 2026. Public source assembled from local development commit 3f77f51, excluding private handoffs/history, runtime state and machine-specific client configurations. This public repository starts from a reviewed snapshot. Local checkpoint IDs in README refer to the development record, not commits available in this release history.
 

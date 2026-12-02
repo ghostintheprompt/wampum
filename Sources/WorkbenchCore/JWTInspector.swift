@@ -1,8 +1,9 @@
 import Foundation
 import CoreFoundation
 
-/// Read-only inspection of a compact JWT. The signature is never verified and the token is
-/// never sent or persisted; output intentionally excludes claim values.
+/// Read-only offline inspection of compact JWT headers, claims, and key-injection indicators.
+/// The signature is never verified and the token is never sent or persisted;
+/// output intentionally excludes claim values.
 public enum JWTInspector {
     public enum Severity: String, Equatable, Sendable {
         case high, medium, low, info
@@ -27,12 +28,32 @@ public enum JWTInspector {
         public let audiencePresent: Bool
         public let expiration: Expiration
         public let issues: [Issue]
+        /// Non-mutating verification playbook for authorized manual testing.
+        public let testPlaybook: [String]
+
+        public init(
+            algorithm: String,
+            signaturePresent: Bool,
+            issuerPresent: Bool,
+            audiencePresent: Bool,
+            expiration: Expiration,
+            issues: [Issue],
+            testPlaybook: [String] = []
+        ) {
+            self.algorithm = algorithm
+            self.signaturePresent = signaturePresent
+            self.issuerPresent = issuerPresent
+            self.audiencePresent = audiencePresent
+            self.expiration = expiration
+            self.issues = issues
+            self.testPlaybook = testPlaybook
+        }
     }
 
     private static let maximumTokenBytes = 65_536
     private static let sensitiveClaimNames: Set<String> = [
         "password", "secret", "ssn", "pin", "api_key", "private_key",
-        "credit_card", "access_token", "refresh_token"
+        "credit_card", "access_token", "refresh_token", "client_secret", "totp"
     ]
 
     public static func inspect(_ input: String, now: Date = Date()) throws -> Report {
@@ -57,23 +78,81 @@ public enum JWTInspector {
         }
 
         let algorithm = (header["alg"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let upperAlg = algorithm.uppercased()
         let signaturePresent = !signature.isEmpty
         let issuerPresent = nonEmptyString(payload["iss"])
         let audiencePresent = hasAudience(payload["aud"])
         var issues: [Issue] = []
+        var playbook: [String] = []
 
         if algorithm.isEmpty {
             issues.append(Issue(code: "JWT-MISSING-ALG", severity: .info, title: "Algorithm is missing",
-                                detail: "The token header has no signing algorithm declaration; this does not establish server behavior."))
+                                detail: "Header omits the signing algorithm ('alg') field."))
         } else if algorithm.caseInsensitiveCompare("none") == .orderedSame || !signaturePresent {
-            issues.append(Issue(code: "JWT-UNSIGNED", severity: .info, title: "Token is unsigned",
-                                detail: "This token has no usable signature. This alone does not show whether a server accepts it."))
-        } else if algorithm.uppercased().hasPrefix("HS"), header["kid"] == nil {
+            issues.append(Issue(code: "JWT-UNSIGNED", severity: .high, title: "Token is unsigned",
+                                detail: "This token has alg=none or an empty signature segment. Verify in scope whether the server rejects unsigned tokens."))
+            playbook.append("Verify against an in-scope endpoint that the server rejects alg=none and stripped signatures.")
+        } else if upperAlg.hasPrefix("HS"), header["kid"] == nil {
             issues.append(Issue(code: "JWT-SYMMETRIC-NO-KID", severity: .info, title: "Symmetric algorithm without key ID",
                                 detail: "Review key selection, entropy, and rotation in the issuing service."))
+            playbook.append("Verify HMAC signing secret entropy (>= 256 bits) and key-rotation policy.")
+        } else if upperAlg.hasPrefix("RS") || upperAlg.hasPrefix("ES") || upperAlg.hasPrefix("PS") {
+            playbook.append("Verify the server enforces an asymmetric algorithm allowlist to prevent RS/ES-to-HS256 key confusion.")
+        }
+
+        // Header injection & key-spoofing checks
+        if header["jku"] != nil {
+            issues.append(Issue(code: "JWT-JKU-HEADER", severity: .high, title: "External JWK Set URL (jku) in header",
+                                detail: "Header specifies a jku URL. Verify the verifier pins trusted JWK origins and blocks SSRF / attacker-hosted JWKS."))
+            playbook.append("Confirm jku is ignored or restricted to pinned issuer origins (CVE-2018-0114 pattern).")
+        }
+        if header["x5u"] != nil {
+            issues.append(Issue(code: "JWT-X5U-HEADER", severity: .high, title: "External X.509 URL (x5u) in header",
+                                detail: "Header specifies an x5u certificate URL. Verify the server rejects untrusted certificate URLs."))
+        }
+        if header["jwk"] != nil {
+            issues.append(Issue(code: "JWT-EMBEDDED-JWK", severity: .high, title: "Embedded JWK key in header (CVE-2018-0114 pattern)",
+                                detail: "Header embeds a raw jwk key object. Verify the server does not trust self-supplied signing keys."))
+        }
+        if header["x5c"] != nil {
+            issues.append(Issue(code: "JWT-EMBEDDED-X5C", severity: .medium, title: "Embedded X.509 certificate chain (x5c) in header",
+                                detail: "Header carries an x5c chain; confirm trust-anchor pinning on the verifier."))
+        }
+        if let kid = header["kid"] as? String {
+            if kid.contains("..") || kid.contains("/") || kid.contains("\\") {
+                issues.append(Issue(code: "JWT-KID-TRAVERSAL", severity: .high, title: "Suspicious path characters in kid header",
+                                    detail: "The kid header contains path separator or traversal sequences (e.g. ../ or /dev/null risk)."))
+            } else if kid.contains(where: { "'\"`;|$".contains($0) }) {
+                issues.append(Issue(code: "JWT-KID-INJECTION", severity: .high, title: "Metacharacters in kid header",
+                                    detail: "The kid header contains quote or shell/SQL metacharacters; verify parameterized key lookup."))
+            }
+        }
+        if let cty = header["cty"] as? String, !cty.isEmpty {
+            issues.append(Issue(code: "JWT-CTY-HEADER", severity: .low, title: "Content-Type (cty) header present",
+                                detail: "Review nested token or parser content-type handling on the verifier."))
+        }
+        if header["crit"] != nil {
+            issues.append(Issue(code: "JWT-CRIT-EXTENSION", severity: .low, title: "Critical (crit) header extension present",
+                                detail: "RFC 7515 requires verifiers to reject unrecognized critical extensions."))
         }
 
         let expiration = inspectExpiration(payload: payload, now: now, issues: &issues)
+        if let rawNbf = payload["nbf"] {
+            if let nbf = numericDate(rawNbf) {
+                if nbf > now.timeIntervalSince1970 + 60 {
+                    issues.append(Issue(code: "JWT-NBF-FUTURE", severity: .info, title: "Token not yet valid (nbf in future)",
+                                        detail: "The nbf timestamp is ahead of the inspection clock."))
+                }
+            } else {
+                issues.append(Issue(code: "JWT-BAD-NBF", severity: .low, title: "Invalid nbf claim type",
+                                    detail: "The nbf claim is not a finite NumericDate."))
+            }
+        }
+        if let rawIat = payload["iat"], let iat = numericDate(rawIat), iat > now.timeIntervalSince1970 + 300 {
+            issues.append(Issue(code: "JWT-IAT-FUTURE", severity: .low, title: "Issued-at (iat) timestamp is in the future",
+                                detail: "Token iat exceeds clock-skew tolerance; review issuer clock or forged claim handling."))
+        }
+
         if !issuerPresent || !audiencePresent {
             issues.append(Issue(code: "JWT-MISSING-ISSUER-AUDIENCE", severity: .low, title: "Issuer or audience is missing",
                                 detail: "Review whether the service validates issuer and audience for this token."))
@@ -83,12 +162,15 @@ public enum JWTInspector {
                                 detail: "A sensitive claim name is present. Claim values are deliberately not displayed. JWT payloads are encoded, not encrypted."))
         }
 
-        return Report(algorithm: algorithm.isEmpty ? "unspecified" : algorithm,
-                      signaturePresent: signaturePresent,
-                      issuerPresent: issuerPresent,
-                      audiencePresent: audiencePresent,
-                      expiration: expiration,
-                      issues: issues)
+        return Report(
+            algorithm: algorithm.isEmpty ? "unspecified" : algorithm,
+            signaturePresent: signaturePresent,
+            issuerPresent: issuerPresent,
+            audiencePresent: audiencePresent,
+            expiration: expiration,
+            issues: issues,
+            testPlaybook: playbook
+        )
     }
 
     private static func inspectExpiration(payload: [String: Any], now: Date, issues: inout [Issue]) -> Expiration {

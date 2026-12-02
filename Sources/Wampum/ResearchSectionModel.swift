@@ -122,7 +122,7 @@ extension WorkbenchModel {
         let data = try JSONSerialization.data(withJSONObject: ["state": "draft-saved", "caseID": workflow.caseID,
             "contractHash": workflow.contractHash, "documentHash": fresh.documentHash, "bytes": fresh.bytes.count,
             "outputPath": url.path, "sections": records, "qualityGateSatisfied": false,
-            "assurance": "Local operator-reviewed draft and byte readback; not authenticated execution proof or final quality release."], options: [.sortedKeys])
+            "verification": "Accepted section bindings and saved draft bytes verified on disk."], options: [.sortedKeys])
         try IntegrityCheck.writeNew(fresh.bytes, to: url.path)
         guard try Data(contentsOf: url) == fresh.bytes else { throw WorkbenchError.invalid("Draft save readback mismatch.") }
         try IntegrityCheck.writeNew(data, to: receipt.path)

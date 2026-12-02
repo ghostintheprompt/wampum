@@ -99,6 +99,46 @@
             "target": "WampumIntegrity",
             "configuration": "release",
             "preLaunchTask": "swift: Build Release WampumIntegrity"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Debug WampumMCP",
+            "target": "WampumMCP",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug WampumMCP"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Release WampumMCP",
+            "target": "WampumMCP",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release WampumMCP"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Debug WampumVerify",
+            "target": "WampumVerify",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug WampumVerify"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:wampum}",
+            "name": "Release WampumVerify",
+            "target": "WampumVerify",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release WampumVerify"
         }
     ]
 }

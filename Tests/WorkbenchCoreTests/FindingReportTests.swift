@@ -53,10 +53,10 @@ final class FindingReportTests: XCTestCase {
         XCTAssertTrue(report.markdown.contains(report.findings.first!.receipts.first!.sha256))
         XCTAssertTrue(report.markdown.contains("Program: HackerOne: acme"))
         XCTAssertTrue(report.markdown.contains("Excluded (did not meet the Finding bar)"))
-        XCTAssertTrue(report.markdown.contains("sourceReport (imported tool output or scanner lead)"))
+        XCTAssertTrue(report.markdown.contains("sourceReport (imported tool or scanner lead)"))
         XCTAssertTrue(report.markdown.contains("modelProposal (model-generated)"))
-        XCTAssertTrue(report.markdown.contains("Provenance limit: these are local records"))
-        // Never fabricates severity/impact.
+        XCTAssertTrue(report.markdown.contains("SHA-256 digests verified on disk at report generation"))
+        // Never fabricates severity/impact when unannotated.
         XCTAssertTrue(report.markdown.contains("_operator to assess_"))
     }
 
