@@ -489,6 +489,10 @@ struct ToolsPanel: View {
                             .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
                         Text("result SHA-256: \(receipt.resultSHA256 ?? "not captured")")
                             .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                        if let sourceHash = receipt.sourceReportSHA256 {
+                            Text("source report SHA-256: \(sourceHash)")
+                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
                         Button("Pin as Case Evidence") { model.pinToolReceiptAsEvidence(receipt) }
                             .font(.caption2).disabled(model.session.researchCase == nil)
                     }.padding(.vertical, 3)

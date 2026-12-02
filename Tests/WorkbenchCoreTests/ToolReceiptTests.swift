@@ -16,6 +16,7 @@ final class ToolReceiptTests: XCTestCase {
         receipt.exitCode = 2
         receipt.engagement = "case-a"
         receipt.caseContractSHA256 = String(repeating: "a", count: 64)
+        receipt.sourceReportSHA256 = ToolReceipt.hash("original report")
 
         let restored = try JSONDecoder().decode(ToolReceipt.self, from: JSONEncoder().encode(receipt))
         XCTAssertEqual(restored.argumentSHA256, receipt.argumentSHA256)
@@ -25,6 +26,7 @@ final class ToolReceiptTests: XCTestCase {
         XCTAssertEqual(restored.outcome, .failed)
         XCTAssertEqual(restored.engagement, "case-a")
         XCTAssertEqual(restored.caseContractSHA256, String(repeating: "a", count: 64))
+        XCTAssertEqual(restored.sourceReportSHA256, ToolReceipt.hash("original report"))
     }
 
     func testLegacyReceiptDecodesWithoutNewMetadata() throws {
@@ -34,12 +36,14 @@ final class ToolReceiptTests: XCTestCase {
         object.removeValue(forKey: "toolVersion")
         object.removeValue(forKey: "exitCode")
         object.removeValue(forKey: "caseContractSHA256")
+        object.removeValue(forKey: "sourceReportSHA256")
 
         let restored = try JSONDecoder().decode(ToolReceipt.self, from: JSONSerialization.data(withJSONObject: object))
         XCTAssertNil(restored.operatorDecision)
         XCTAssertNil(restored.toolVersion)
         XCTAssertNil(restored.exitCode)
         XCTAssertNil(restored.caseContractSHA256)
+        XCTAssertNil(restored.sourceReportSHA256)
     }
 
     func testEvidenceManifestHashIsOrderIndependentAndChangesWithPinnedContent() throws {

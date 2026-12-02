@@ -52,6 +52,8 @@ public struct ToolReceipt: Codable, Identifiable, Sendable {
     public var detail: String
     /// Hash of raw output bytes or a canonical manifest of pinned evidence, as described in `detail`.
     public var resultSHA256: String?
+    /// Hash of an imported report's original bytes; the source bytes are not retained.
+    public var sourceReportSHA256: String?
     public var exitCode: Int32?
     public var toolVersion: String?
     public var operatorDecision: OperatorDecision?

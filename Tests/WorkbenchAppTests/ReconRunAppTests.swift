@@ -90,6 +90,8 @@ final class ReconRunAppTests: XCTestCase {
         XCTAssertEqual(model.rankedReconLeads.map(\.rank), [1, 2])
         XCTAssertTrue(model.rankedReconLeads.allSatisfy { $0.rankLabel == "OPEN SERVICE" })
         XCTAssertTrue(model.rankedReconLeads.allSatisfy { ranked in leads.contains { $0.id == ranked.id } })
+        let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "nmap" })
+        XCTAssertEqual(receipt.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
 
         // A claim citing only an nmap lead cannot promote to a Finding.
         var state = model.session.researchCase!
@@ -122,8 +124,27 @@ final class ReconRunAppTests: XCTestCase {
         XCTAssertEqual(model.session.researchCase?.ledger.evidence.count, 6)
         XCTAssertTrue(model.session.researchCase?.ledger.evidence.allSatisfy { $0.kind == .sourceReport } == true)
         let receipt = model.toolReceipts.first { $0.tool == "ffuf" }
+        XCTAssertEqual(receipt?.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
         XCTAssertFalse(receipt?.detail.contains("secret") ?? true)
         XCTAssertFalse(receipt?.detail.contains("token=hidden") ?? true)
+    }
+
+    @MainActor func testSemgrepImportReceiptHashesOriginalReportBytes() async throws {
+        let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
+        let report = #"{"results":[{"check_id":"python.lang.security.audit.dangerous-exec","path":"app/run.py","start":{"line":42},"extra":{"message":"Detected exec() with user input","severity":"ERROR"}}],"errors":[]}"#
+        let file = root.appendingPathComponent("semgrep.json")
+        try Data(report.utf8).write(to: file)
+
+        model.importSemgrepResults(resultsPath: file.path)
+        let deadline = Date().addingTimeInterval(20)
+        while !model.toolStatus.contains("Imported") && model.error == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertNil(model.error, model.error ?? "")
+
+        let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "semgrep" })
+        XCTAssertEqual(receipt.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
+        XCTAssertEqual(receipt.operatorDecision, .reportImported)
     }
 
     @MainActor func testHTTPXImportPinsOnlyScopedMetadataAsSourceReportLeads() async throws {
@@ -153,6 +174,7 @@ final class ReconRunAppTests: XCTestCase {
         XCTAssertEqual(model.rankedReconLeads.first?.summary, "api.client.test:443 · https · HTTP 200 · 42 bytes")
         let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "httpx" })
         XCTAssertEqual(receipt.operatorDecision, .reportImported)
+        XCTAssertEqual(receipt.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
         XCTAssertFalse(receipt.detail.contains("secret"))
         XCTAssertFalse(receipt.detail.contains("token"))
     }
@@ -199,6 +221,7 @@ final class ReconRunAppTests: XCTestCase {
         XCTAssertEqual(model.rankedReconLeads.first?.rankLabel, "NUCLEI HIGH")
         let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "nuclei" })
         XCTAssertEqual(receipt.operatorDecision, .reportImported)
+        XCTAssertEqual(receipt.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
         XCTAssertTrue(receipt.detail.contains("unverified"))
         XCTAssertFalse(receipt.detail.contains("secret"))
     }
@@ -228,6 +251,7 @@ final class ReconRunAppTests: XCTestCase {
         XCTAssertEqual(model.rankedReconLeads.first?.rankLabel, "KATANA REVIEW")
         let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "katana" })
         XCTAssertEqual(receipt.operatorDecision, .reportImported)
+        XCTAssertEqual(receipt.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
         XCTAssertTrue(receipt.detail.contains("review-only"))
         XCTAssertTrue(receipt.detail.contains("not a finding"))
         XCTAssertFalse(receipt.detail.contains("hidden"))
@@ -261,6 +285,7 @@ final class ReconRunAppTests: XCTestCase {
         XCTAssertEqual(model.rankedReconLeads.first?.rankLabel, "DALFOX REVIEW")
         let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "dalfox" })
         XCTAssertEqual(receipt.operatorDecision, .reportImported)
+        XCTAssertEqual(receipt.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
         XCTAssertTrue(receipt.detail.contains("not a finding"))
         XCTAssertFalse(receipt.detail.contains("payload-secret"))
     }
@@ -295,6 +320,7 @@ final class ReconRunAppTests: XCTestCase {
         XCTAssertEqual(model.rankedReconLeads.first?.rankLabel, "GAU REVIEW")
         let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "gau" })
         XCTAssertEqual(receipt.operatorDecision, .reportImported)
+        XCTAssertEqual(receipt.sourceReportSHA256, ToolReceipt.hash(try Data(contentsOf: file)))
         XCTAssertTrue(receipt.detail.contains("no archive service or target was contacted"))
         XCTAssertFalse(receipt.detail.contains("hidden"))
     }

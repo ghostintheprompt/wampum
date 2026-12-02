@@ -1715,6 +1715,7 @@ private struct BuildContextManifest {
         Task{@MainActor in
             do{
                 let data=try Data(contentsOf:url)
+                let sourceReportSHA256=ToolReceipt.hash(data)
                 let findings=try SemgrepImport.findings(from:data)
                 guard !findings.isEmpty else{toolStatus="No Semgrep findings in \(url.lastPathComponent).";return}
                 let dir=store.directory.appendingPathComponent("tool-receipts").appendingPathComponent("semgrep-"+String(UUID().uuidString.prefix(8)))
@@ -1732,6 +1733,7 @@ private struct BuildContextManifest {
                     var updated=session;updated.researchCase=target;session=updated
                     var receipt=ToolReceipt(tool:"semgrep",action:"finding",targets:[],argument:f.checkID,outcome:.succeeded,detail:"LEAD (static analysis, verify reachability/impact): \(f.checkID) [\(f.severity)] \(f.path):\(f.line). "+String(f.message.prefix(160)),operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
+                    receipt.sourceReportSHA256=sourceReportSHA256
                     recordToolReceipt(receipt);imported+=1
                 }
                 try checkpointSession();persist()
@@ -1755,6 +1757,7 @@ private struct BuildContextManifest {
         Task{@MainActor in
             do{
                 let data=try Data(contentsOf:url)
+                let sourceReportSHA256=ToolReceipt.hash(data)
                 let results=try FfufImport.results(from:data)
                 guard !results.isEmpty else{toolStatus="No ffuf results in \(url.lastPathComponent).";return}
                 let leads=FfufImport.score(results)
@@ -1793,6 +1796,7 @@ private struct BuildContextManifest {
                     let displayURL=components?.string ?? "Unparsed ffuf URL"
                     var receipt=ToolReceipt(tool:"ffuf",action:"path",targets:[host],argument:r.input,outcome:.succeeded,detail:"Triage rank \(rankIndex+1) [\(lead.confidence.rawValue)]: discovered path, not verified impact: \(displayURL) [HTTP \(r.status), \(r.length)b].",operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
+                    receipt.sourceReportSHA256=sourceReportSHA256
                     recordToolReceipt(receipt)
                     ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,tool:"ffuf",rank:rankIndex+1,
                         rankLabel:lead.confidence.rawValue.uppercased(),target:host,
@@ -1822,6 +1826,7 @@ private struct BuildContextManifest {
         Task{@MainActor in
             do{
                 let data=try Data(contentsOf:url)
+                let sourceReportSHA256=ToolReceipt.hash(data)
                 let results=try NmapImport.results(from:data)
                 guard !results.isEmpty else{toolStatus="No services in \(url.lastPathComponent).";return}
                 guard let current=session.researchCase,current.contract.id==engagementID,
@@ -1860,6 +1865,7 @@ private struct BuildContextManifest {
                     let rankLabel=r.state.lowercased()=="open" ? "OPEN SERVICE":"\(r.state.uppercased()) STATE"
                     var receipt=ToolReceipt(tool:"nmap",action:"port",targets:[targetHost],argument:"\(r.port)/\(r.proto)",outcome:.succeeded,detail:"Triage rank \(rankIndex+1) (\(rankLabel), not exploitability): \(targetHost) \(r.port)/\(r.proto) \(r.state)"+(svc.isEmpty ? "" : " — \(svc)")+(extra.isEmpty ? "":" [\(extra)]")+".",operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
+                    receipt.sourceReportSHA256=sourceReportSHA256
                     recordToolReceipt(receipt)
                     ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,tool:"nmap",rank:rankIndex+1,
                         rankLabel:rankLabel,target:targetHost,
@@ -1895,6 +1901,7 @@ private struct BuildContextManifest {
                     throw WorkbenchError.invalid("httpx output exceeds 32 MB; narrow the report before importing.")
                 }
                 let data=try Data(contentsOf:url,options:.mappedIfSafe)
+                let sourceReportSHA256=ToolReceipt.hash(data)
                 let results=try HTTPXImport.results(from:data,scope:scope)
                 guard !results.isEmpty else{toolStatus="No httpx records in \(url.lastPathComponent).";return}
                 guard let current=session.researchCase,current.contract.id==engagementID,
@@ -1932,6 +1939,7 @@ private struct BuildContextManifest {
                         detail:"Imported JSONL reachability lead (not a vulnerability or authenticated execution record): \(summary).",
                         operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
+                    receipt.sourceReportSHA256=sourceReportSHA256
                     receipts.append(receipt)
                     ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,
                         tool:"httpx",rank:rankIndex+1,rankLabel:"HTTP RESPONDER",target:result.host,summary:summary))
@@ -1971,6 +1979,7 @@ private struct BuildContextManifest {
                     throw WorkbenchError.invalid("Nuclei output exceeds 32 MB; narrow the report before importing.")
                 }
                 let data=try Data(contentsOf:url,options:.mappedIfSafe)
+                let sourceReportSHA256=ToolReceipt.hash(data)
                 let results=try NucleiImport.results(from:data,scope:scope)
                 guard !results.isEmpty else{toolStatus="No Nuclei results in \(url.lastPathComponent).";return}
                 guard let current=session.researchCase,current.contract.id==engagementID,
@@ -2010,6 +2019,7 @@ private struct BuildContextManifest {
                         detail:"Imported Nuclei JSONL lead (scanner-declared severity, unverified; not a finding): \(summary).",
                         operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
+                    receipt.sourceReportSHA256=sourceReportSHA256
                     receipts.append(receipt)
                     ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,
                         tool:"nuclei",rank:rankIndex+1,rankLabel:"NUCLEI \(severity)",target:result.host,summary:summary))
@@ -2049,6 +2059,7 @@ private struct BuildContextManifest {
                     throw WorkbenchError.invalid("Katana output exceeds 32 MB; narrow the report before importing.")
                 }
                 let data=try Data(contentsOf:url,options:.mappedIfSafe)
+                let sourceReportSHA256=ToolReceipt.hash(data)
                 let results=try KatanaImport.results(from:data,scope:scope)
                 guard !results.isEmpty else{toolStatus="No Katana records in \(url.lastPathComponent).";return}
                 guard let current=session.researchCase,current.contract.id==engagementID,
@@ -2080,6 +2091,7 @@ private struct BuildContextManifest {
                         detail:"Imported Katana endpoint metadata as a review-only sourceReport lead (not a finding): \(summary). Request/response content was discarded; no target was contacted.",
                         operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
+                    receipt.sourceReportSHA256=sourceReportSHA256
                     receipts.append(receipt)
                     ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,
                         tool:"katana",rank:rankIndex+1,rankLabel:"KATANA REVIEW",target:result.displayTarget,summary:summary))
@@ -2119,6 +2131,7 @@ private struct BuildContextManifest {
                     throw WorkbenchError.invalid("Dalfox report exceeds 32 MB; narrow the report before importing.")
                 }
                 let data=try Data(contentsOf:url,options:.mappedIfSafe)
+                let sourceReportSHA256=ToolReceipt.hash(data)
                 let results=try DalfoxImport.results(from:data,scope:scope)
                 guard !results.isEmpty else{toolStatus="No Dalfox findings in \(url.lastPathComponent).";return}
                 guard let current=session.researchCase,current.contract.id==engagementID,
@@ -2150,6 +2163,7 @@ private struct BuildContextManifest {
                         detail:"Imported Dalfox review-only metadata (scanner labels are unverified; not a finding): \(summary). PoCs, payloads, evidence, and request/response content were discarded; no target was contacted.",
                         operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
+                    receipt.sourceReportSHA256=sourceReportSHA256
                     receipts.append(receipt)
                     ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,
                         tool:"dalfox",rank:rankIndex+1,rankLabel:"DALFOX REVIEW",target:result.displayTarget,summary:summary))
@@ -2189,6 +2203,7 @@ private struct BuildContextManifest {
                     throw WorkbenchError.invalid("gau URL list exceeds 32 MB; narrow the report before importing.")
                 }
                 let data=try Data(contentsOf:url,options:.mappedIfSafe)
+                let sourceReportSHA256=ToolReceipt.hash(data)
                 let results=try GauImport.results(from:data,scope:scope)
                 guard !results.isEmpty else{toolStatus="No unique in-scope URLs in \(url.lastPathComponent).";return}
                 guard let current=session.researchCase,current.contract.id==engagementID,
@@ -2219,6 +2234,7 @@ private struct BuildContextManifest {
                         detail:"Imported saved gau URL candidate as a review-only sourceReport lead: \(summary). Query values and dynamic path segments were discarded; no archive service or target was contacted, and this does not establish that the URL is live.",
                         operatorDecision:.reportImported)
                     receipt.resultSHA256=pin.sha256
+                    receipt.sourceReportSHA256=sourceReportSHA256
                     receipts.append(receipt)
                     ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,
                         tool:"gau",rank:rankIndex+1,rankLabel:"GAU REVIEW",target:result.displayTarget,summary:summary))
