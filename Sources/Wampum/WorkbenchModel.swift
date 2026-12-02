@@ -2393,7 +2393,7 @@ private struct BuildContextManifest {
                 command -v iw >/dev/null 2>&1 || { echo "iw is not installed" >&2; exit 127; }
                 interfaces="$(iw dev 2>/dev/null | awk '/Interface/{print $2}' | tr '\\n' ' ')"
                 [ -n "$interfaces" ] || { echo "no wireless interface found" >&2; exit 2; }
-                if lsmod 2>/dev/null | grep -qE '88xxau|8812au'; then echo "$interfaces [driver ok]"; else echo "$interfaces [driver missing]"; fi
+                if lsmod 2>/dev/null | grep -qiE '88xxau|8812au|rtw88_8812au'; then echo "$interfaces [driver ok]"; else echo "$interfaces [driver missing]"; fi
                 """, timeout: 15).trimmingCharacters(in: .whitespacesAndNewlines)
                 L.append(iface.contains("missing") ? "[--] driver/interface — run the VM bootstrap (rtl8812au): \(iface)" : "[ok] iface/driver: \(iface)")
             } catch {
