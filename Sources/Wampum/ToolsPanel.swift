@@ -260,6 +260,11 @@ struct ToolsPanel: View {
                     if panel.runModal() == .OK, let u = panel.url { model.importFfufResults(resultsPath: u.path) }
                 }.disabled(model.busy || model.session.researchCase == nil)
                 Text("Import ffuf path-discovery results (ffuf -o out.json) as leads. Run ffuf scope-gated against an in-scope target.").font(.caption2).foregroundStyle(.secondary)
+                Button("Import gau URL list…") {
+                    let panel = NSOpenPanel(); panel.canChooseFiles = true; panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK, let u = panel.url { model.importGauURLs(resultsPath: u.path) }
+                }.disabled(model.busy || model.session.researchCase == nil)
+                Text("Imports saved gau URL-list output only. Every URL host must match this case's scope; queries/fragments are discarded, dynamic path segments redacted, and sanitized duplicates removed. No archive service or target is contacted.").font(.caption2).foregroundStyle(.secondary)
                 Button("Import ProjectDiscovery httpx JSONL…") {
                     let panel = NSOpenPanel(); panel.canChooseFiles = true; panel.allowsMultipleSelection = false
                     if panel.runModal() == .OK, let u = panel.url { model.importHTTPXResults(resultsPath: u.path) }
@@ -270,6 +275,16 @@ struct ToolsPanel: View {
                     if panel.runModal() == .OK, let u = panel.url { model.importNucleiResults(resultsPath: u.path) }
                 }.disabled(model.busy || model.session.researchCase == nil)
                 Text("Imports saved Nuclei JSONL only. Every host must match this case's scope; request/response data, matched URLs, and extracted values are discarded. Template severity is an unverified triage label, not a finding.").font(.caption2).foregroundStyle(.secondary)
+                Button("Import Katana JSONL…") {
+                    let panel = NSOpenPanel(); panel.canChooseFiles = true; panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK, let u = panel.url { model.importKatanaResults(resultsPath: u.path) }
+                }.disabled(model.busy || model.session.researchCase == nil)
+                Text("Imports saved Katana JSONL only. Every endpoint host must match this case's scope; only a redacted path shape and request method/status are retained. Request/response content is discarded; no crawl is run.").font(.caption2).foregroundStyle(.secondary)
+                Button("Import Dalfox JSON / JSONL…") {
+                    let panel = NSOpenPanel(); panel.canChooseFiles = true; panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK, let u = panel.url { model.importDalfoxResults(resultsPath: u.path) }
+                }.disabled(model.busy || model.session.researchCase == nil)
+                Text("Imports saved Dalfox JSON or JSONL only. Targets must match this case's scope; PoCs, payloads, evidence, and request/response content are discarded. Every result is review-only, not a finding; no scan is run.").font(.caption2).foregroundStyle(.secondary)
 
                 Divider()
                 Text("RECON (NMAP / FFUF / SUBFINDER) — SCOPE-GATED RUN").font(.headline).foregroundStyle(acid)

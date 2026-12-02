@@ -2028,6 +2028,215 @@ private struct BuildContextManifest {
         }
     }
 
+    /// Import saved Katana JSONL as scope-checked endpoint metadata. Request and response
+    /// contents are discarded; every lead remains review-only and is not a finding.
+    func importKatanaResults(resultsPath:String){
+        guard !busy else{return}
+        guard let activeState=session.researchCase else{error="No research case to import into.";return}
+        let engagementID=activeState.contract.id
+        let contractHash:String
+        do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
+        let scope=AuthorizedScope(activeState.contract.authorizedScope)
+        let url=URL(fileURLWithPath:resultsPath)
+        rankedReconLeads=[]
+        rankedReconLeadCount=0
+        toolStatus="Importing Katana JSONL…"
+        Task{@MainActor in
+            do{
+                let attributes=try FileManager.default.attributesOfItem(atPath:url.path)
+                guard let size=attributes[.size] as? NSNumber,size.int64Value>=0,
+                      size.int64Value<=Int64(KatanaImport.maxInputBytes) else {
+                    throw WorkbenchError.invalid("Katana output exceeds 32 MB; narrow the report before importing.")
+                }
+                let data=try Data(contentsOf:url,options:.mappedIfSafe)
+                let results=try KatanaImport.results(from:data,scope:scope)
+                guard !results.isEmpty else{toolStatus="No Katana records in \(url.lastPathComponent).";return}
+                guard let current=session.researchCase,current.contract.id==engagementID,
+                      try current.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no Katana results were attached.")
+                }
+                let dir=store.directory.appendingPathComponent("tool-receipts")
+                    .appendingPathComponent("katana-"+String(UUID().uuidString.prefix(8)))
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+                var target=current
+                var ranked:[ReconRankedLead]=[]
+                var receipts:[ToolReceipt]=[]
+                let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+                for (rankIndex,result) in results.enumerated(){
+                    guard let currentCase=session.researchCase,currentCase.contract.id==engagementID,
+                          try currentCase.contract.digest()==contractHash else {
+                        throw WorkbenchError.invalid("The active case changed during import; no Katana results were attached.")
+                    }
+                    let file=dir.appendingPathComponent("result-\(rankIndex).json")
+                    try encoder.encode(result).write(to:file,options:.atomic)
+                    try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+                    let pin=try ResearchEvidence.Evidence.pin(id:"katana-\(rankIndex)-"+String(UUID().uuidString.prefix(6)),
+                        caseID:target.contract.id,contractHash:contractHash,kind:.sourceReport,path:file.path)
+                    try target.ledger.addEvidence(pin)
+                    let status=result.statusCode.map{" · HTTP \($0)"} ?? ""
+                    let summary="\(result.displayTarget) · \(result.method)\(status)"
+                    var receipt=ToolReceipt(tool:"katana",action:"result-import",targets:[result.host],
+                        argument:"\(result.method) \(result.displayTarget)",outcome:.succeeded,
+                        detail:"Imported Katana endpoint metadata as a review-only sourceReport lead (not a finding): \(summary). Request/response content was discarded; no target was contacted.",
+                        operatorDecision:.reportImported)
+                    receipt.resultSHA256=pin.sha256
+                    receipts.append(receipt)
+                    ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,
+                        tool:"katana",rank:rankIndex+1,rankLabel:"KATANA REVIEW",target:result.displayTarget,summary:summary))
+                }
+                guard let currentCase=session.researchCase,currentCase.contract.id==engagementID,
+                      try currentCase.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no Katana results were attached.")
+                }
+                var updated=session;updated.researchCase=target;session=updated
+                for receipt in receipts{recordToolReceipt(receipt)}
+                try checkpointSession();persist()
+                rankedReconLeadCount=ranked.count
+                rankedReconLeads=Array(ranked.prefix(100))
+                toolStatus="Imported \(ranked.count) Katana endpoint record(s) as scope-checked review-only leads. No target was contacted."
+            }catch{self.error=error.localizedDescription;toolStatus="Katana import failed; see error."}
+        }
+    }
+
+    /// Import saved Dalfox JSON/JSONL as scope-checked review leads, never as findings.
+    /// Only allowlisted labels are pinned; PoCs, payloads, evidence, and exchanges are discarded.
+    func importDalfoxResults(resultsPath:String){
+        guard !busy else{return}
+        guard let activeState=session.researchCase else{error="No research case to import into.";return}
+        let engagementID=activeState.contract.id
+        let contractHash:String
+        do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
+        let scope=AuthorizedScope(activeState.contract.authorizedScope)
+        let url=URL(fileURLWithPath:resultsPath)
+        rankedReconLeads=[]
+        rankedReconLeadCount=0
+        toolStatus="Importing Dalfox report…"
+        Task{@MainActor in
+            do{
+                let attributes=try FileManager.default.attributesOfItem(atPath:url.path)
+                guard let size=attributes[.size] as? NSNumber,size.int64Value>=0,
+                      size.int64Value<=Int64(DalfoxImport.maxInputBytes) else {
+                    throw WorkbenchError.invalid("Dalfox report exceeds 32 MB; narrow the report before importing.")
+                }
+                let data=try Data(contentsOf:url,options:.mappedIfSafe)
+                let results=try DalfoxImport.results(from:data,scope:scope)
+                guard !results.isEmpty else{toolStatus="No Dalfox findings in \(url.lastPathComponent).";return}
+                guard let current=session.researchCase,current.contract.id==engagementID,
+                      try current.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no Dalfox results were attached.")
+                }
+                let dir=store.directory.appendingPathComponent("tool-receipts")
+                    .appendingPathComponent("dalfox-"+String(UUID().uuidString.prefix(8)))
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+                var target=current
+                var ranked:[ReconRankedLead]=[]
+                var receipts:[ToolReceipt]=[]
+                let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+                for (rankIndex,result) in results.enumerated(){
+                    guard let currentCase=session.researchCase,currentCase.contract.id==engagementID,
+                          try currentCase.contract.digest()==contractHash else {
+                        throw WorkbenchError.invalid("The active case changed during import; no Dalfox results were attached.")
+                    }
+                    let file=dir.appendingPathComponent("result-\(rankIndex).json")
+                    try encoder.encode(result).write(to:file,options:.atomic)
+                    try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+                    let pin=try ResearchEvidence.Evidence.pin(id:"dalfox-\(rankIndex)-"+String(UUID().uuidString.prefix(6)),
+                        caseID:target.contract.id,contractHash:contractHash,kind:.sourceReport,path:file.path)
+                    try target.ledger.addEvidence(pin)
+                    let severity=result.reportedSeverity.uppercased()
+                    let summary="\(result.displayTarget) · \(result.findingType) · \(severity) · \(result.cwe) · \(result.confidence)"
+                    var receipt=ToolReceipt(tool:"dalfox",action:"result-import",targets:[result.host],
+                        argument:result.displayTarget,outcome:.succeeded,
+                        detail:"Imported Dalfox review-only metadata (scanner labels are unverified; not a finding): \(summary). PoCs, payloads, evidence, and request/response content were discarded; no target was contacted.",
+                        operatorDecision:.reportImported)
+                    receipt.resultSHA256=pin.sha256
+                    receipts.append(receipt)
+                    ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,
+                        tool:"dalfox",rank:rankIndex+1,rankLabel:"DALFOX REVIEW",target:result.displayTarget,summary:summary))
+                }
+                guard let currentCase=session.researchCase,currentCase.contract.id==engagementID,
+                      try currentCase.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no Dalfox results were attached.")
+                }
+                var updated=session;updated.researchCase=target;session=updated
+                for receipt in receipts{recordToolReceipt(receipt)}
+                try checkpointSession();persist()
+                rankedReconLeadCount=ranked.count
+                rankedReconLeads=Array(ranked.prefix(100))
+                toolStatus="Imported \(ranked.count) Dalfox result(s) as review-only sourceReport leads, not findings. No target was contacted."
+            }catch{self.error=error.localizedDescription;toolStatus="Dalfox import failed; see error."}
+        }
+    }
+
+    /// Import saved gau URL-list output without querying archive services or targets.
+    /// Queries and sensitive path values are discarded before evidence is pinned.
+    func importGauURLs(resultsPath:String){
+        guard !busy else{return}
+        guard let activeState=session.researchCase else{error="No research case to import into.";return}
+        let engagementID=activeState.contract.id
+        let contractHash:String
+        do{contractHash=try activeState.contract.digest()}catch{self.error=error.localizedDescription;return}
+        let scope=AuthorizedScope(activeState.contract.authorizedScope)
+        let url=URL(fileURLWithPath:resultsPath)
+        rankedReconLeads=[]
+        rankedReconLeadCount=0
+        toolStatus="Importing gau URL list…"
+        Task{@MainActor in
+            do{
+                let attributes=try FileManager.default.attributesOfItem(atPath:url.path)
+                guard let size=attributes[.size] as? NSNumber,size.int64Value>=0,
+                      size.int64Value<=Int64(GauImport.maxInputBytes) else {
+                    throw WorkbenchError.invalid("gau URL list exceeds 32 MB; narrow the report before importing.")
+                }
+                let data=try Data(contentsOf:url,options:.mappedIfSafe)
+                let results=try GauImport.results(from:data,scope:scope)
+                guard !results.isEmpty else{toolStatus="No unique in-scope URLs in \(url.lastPathComponent).";return}
+                guard let current=session.researchCase,current.contract.id==engagementID,
+                      try current.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no gau results were attached.")
+                }
+                let dir=store.directory.appendingPathComponent("tool-receipts")
+                    .appendingPathComponent("gau-"+String(UUID().uuidString.prefix(8)))
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+                var target=current
+                var ranked:[ReconRankedLead]=[]
+                var receipts:[ToolReceipt]=[]
+                let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+                for (rankIndex,result) in results.enumerated(){
+                    guard let currentCase=session.researchCase,currentCase.contract.id==engagementID,
+                          try currentCase.contract.digest()==contractHash else {
+                        throw WorkbenchError.invalid("The active case changed during import; no gau results were attached.")
+                    }
+                    let file=dir.appendingPathComponent("result-\(rankIndex).json")
+                    try encoder.encode(result).write(to:file,options:.atomic)
+                    try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+                    let pin=try ResearchEvidence.Evidence.pin(id:"gau-\(rankIndex)-"+String(UUID().uuidString.prefix(6)),
+                        caseID:target.contract.id,contractHash:contractHash,kind:.sourceReport,path:file.path)
+                    try target.ledger.addEvidence(pin)
+                    let summary=result.displayTarget
+                    var receipt=ToolReceipt(tool:"gau",action:"result-import",targets:[result.host],
+                        argument:result.displayTarget,outcome:.succeeded,
+                        detail:"Imported saved gau URL candidate as a review-only sourceReport lead: \(summary). Query values and dynamic path segments were discarded; no archive service or target was contacted, and this does not establish that the URL is live.",
+                        operatorDecision:.reportImported)
+                    receipt.resultSHA256=pin.sha256
+                    receipts.append(receipt)
+                    ranked.append(ReconRankedLead(id:pin.id,engagementID:engagementID,contractHash:contractHash,
+                        tool:"gau",rank:rankIndex+1,rankLabel:"GAU REVIEW",target:result.displayTarget,summary:summary))
+                }
+                guard let currentCase=session.researchCase,currentCase.contract.id==engagementID,
+                      try currentCase.contract.digest()==contractHash else {
+                    throw WorkbenchError.invalid("The active case changed during import; no gau results were attached.")
+                }
+                var updated=session;updated.researchCase=target;session=updated
+                for receipt in receipts{recordToolReceipt(receipt)}
+                try checkpointSession();persist()
+                rankedReconLeadCount=ranked.count
+                rankedReconLeads=Array(ranked.prefix(100))
+                toolStatus="Imported \(ranked.count) unique gau URL(s) as scope-checked review-only leads. No archive service or target was contacted."
+            }catch{self.error=error.localizedDescription;toolStatus="gau import failed; see error."}
+        }
+    }
+
     private func wirelessScriptURL() -> URL {
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("wampum-wifi-capture.sh"), FileManager.default.fileExists(atPath: bundled.path) { return bundled }
         return URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

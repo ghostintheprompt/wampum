@@ -202,4 +202,116 @@ final class ReconRunAppTests: XCTestCase {
         XCTAssertTrue(receipt.detail.contains("unverified"))
         XCTAssertFalse(receipt.detail.contains("secret"))
     }
+
+    @MainActor func testKatanaImportPinsSanitizedEndpointAsReviewOnlyLead() async throws {
+        let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
+        let jsonl = #"{"request":{"endpoint":"https://api.client.test/api/users/123?token=hidden","method":"GET"},"response":{"status_code":200,"body":"private response"}}"#
+        let file = root.appendingPathComponent("katana.jsonl")
+        try Data((jsonl + "\n").utf8).write(to: file)
+
+        model.importKatanaResults(resultsPath: file.path)
+        let deadline = Date().addingTimeInterval(20)
+        while !model.toolStatus.contains("Imported") && model.error == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertNil(model.error, model.error ?? "")
+
+        let evidence = try XCTUnwrap(model.session.researchCase?.ledger.evidence.first)
+        XCTAssertEqual(evidence.kind, .sourceReport)
+        let storedManifest = try String(contentsOfFile: evidence.path, encoding: .utf8)
+        XCTAssertTrue(storedManifest.contains("api.client.test"))
+        XCTAssertTrue(storedManifest.contains("/api/users/{redacted}"))
+        XCTAssertFalse(storedManifest.contains("token"))
+        XCTAssertFalse(storedManifest.contains("private response"))
+        XCTAssertEqual(model.rankedReconLeadCount, 1)
+        XCTAssertEqual(model.rankedReconLeads.first?.tool, "katana")
+        XCTAssertEqual(model.rankedReconLeads.first?.rankLabel, "KATANA REVIEW")
+        let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "katana" })
+        XCTAssertEqual(receipt.operatorDecision, .reportImported)
+        XCTAssertTrue(receipt.detail.contains("review-only"))
+        XCTAssertTrue(receipt.detail.contains("not a finding"))
+        XCTAssertFalse(receipt.detail.contains("hidden"))
+    }
+
+    @MainActor func testDalfoxImportPinsOnlyAllowlistedReviewMetadata() async throws {
+        let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
+        let report = #"{"meta":{"targets":["https://api.client.test"]},"findings":[{"data":"https://api.client.test/search/123?payload=hidden","type":"V","cwe":"CWE-79","severity":"high","confidence":"high","inject_type":"HTML","payload":"payload-secret","evidence":"evidence-secret","request":"request-secret","response":"response-secret"}]}"#
+        let file = root.appendingPathComponent("dalfox.json")
+        try Data(report.utf8).write(to: file)
+
+        model.importDalfoxResults(resultsPath: file.path)
+        let deadline = Date().addingTimeInterval(20)
+        while !model.toolStatus.contains("Imported") && model.error == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertNil(model.error, model.error ?? "")
+
+        let evidence = try XCTUnwrap(model.session.researchCase?.ledger.evidence.first)
+        XCTAssertEqual(evidence.kind, .sourceReport)
+        let storedManifest = try String(contentsOfFile: evidence.path, encoding: .utf8)
+        XCTAssertTrue(storedManifest.contains("api.client.test"))
+        XCTAssertTrue(storedManifest.contains("CWE-79"))
+        XCTAssertFalse(storedManifest.contains("payload"))
+        XCTAssertFalse(storedManifest.contains("evidence"))
+        XCTAssertFalse(storedManifest.contains("request"))
+        XCTAssertFalse(storedManifest.contains("response"))
+        XCTAssertFalse(storedManifest.contains("hidden"))
+        XCTAssertEqual(model.rankedReconLeadCount, 1)
+        XCTAssertEqual(model.rankedReconLeads.first?.tool, "dalfox")
+        XCTAssertEqual(model.rankedReconLeads.first?.rankLabel, "DALFOX REVIEW")
+        let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "dalfox" })
+        XCTAssertEqual(receipt.operatorDecision, .reportImported)
+        XCTAssertTrue(receipt.detail.contains("not a finding"))
+        XCTAssertFalse(receipt.detail.contains("payload-secret"))
+    }
+
+    @MainActor func testGauImportPinsDeduplicatedSanitizedUrlsAsReviewOnlyLeads() async throws {
+        let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
+        let urls = [
+            "https://user:secret@api.client.test/users/123?token=hidden",
+            "https://api.client.test/users/456?token=other"
+        ].joined(separator: "\n")
+        let file = root.appendingPathComponent("gau.txt")
+        try Data(urls.utf8).write(to: file)
+
+        model.importGauURLs(resultsPath: file.path)
+        let deadline = Date().addingTimeInterval(20)
+        while !model.toolStatus.contains("Imported") && model.error == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertNil(model.error, model.error ?? "")
+
+        let evidence = try XCTUnwrap(model.session.researchCase?.ledger.evidence.first)
+        XCTAssertEqual(evidence.kind, .sourceReport)
+        let storedManifest = try String(contentsOfFile: evidence.path, encoding: .utf8)
+        XCTAssertTrue(storedManifest.contains("api.client.test"))
+        XCTAssertTrue(storedManifest.contains("/users/{redacted}"))
+        XCTAssertFalse(storedManifest.contains("secret"))
+        XCTAssertFalse(storedManifest.contains("token"))
+        XCTAssertFalse(storedManifest.contains("123"))
+        XCTAssertFalse(storedManifest.contains("456"))
+        XCTAssertEqual(model.rankedReconLeadCount, 1)
+        XCTAssertEqual(model.rankedReconLeads.first?.tool, "gau")
+        XCTAssertEqual(model.rankedReconLeads.first?.rankLabel, "GAU REVIEW")
+        let receipt = try XCTUnwrap(model.toolReceipts.first { $0.tool == "gau" })
+        XCTAssertEqual(receipt.operatorDecision, .reportImported)
+        XCTAssertTrue(receipt.detail.contains("no archive service or target was contacted"))
+        XCTAssertFalse(receipt.detail.contains("hidden"))
+    }
+
+    @MainActor func testGauImportRejectsOutOfScopeUrlsWithoutPinningEvidence() async throws {
+        let (root, model) = try fixture(scope: ["*.client.test"]); defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("gau.txt")
+        try Data("https://outside.example/private".utf8).write(to: file)
+
+        model.importGauURLs(resultsPath: file.path)
+        let deadline = Date().addingTimeInterval(20)
+        while model.error == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        XCTAssertTrue(model.error?.contains("outside the case's authorized scope") == true)
+        XCTAssertTrue(model.session.researchCase?.ledger.evidence.isEmpty == true)
+        XCTAssertTrue(model.toolReceipts.allSatisfy { $0.tool != "gau" })
+    }
 }
