@@ -111,7 +111,7 @@ public actor BurpClient {
             let task = (http.value(forHTTPHeaderField: "Location") ?? "").split(separator: "/").last.map(String.init) ?? ""
             receipt.outcome = .succeeded
             receipt.detail = task.isEmpty ? "Scan accepted (HTTP \(http.statusCode))." : "Scan task \(task) accepted."
-            receipt.resultSHA256 = ToolReceipt.hash(String(decoding: data, as: UTF8.self))
+            receipt.resultSHA256 = ToolReceipt.hash(data)
             return receipt
         } catch let error as ScanFailure {
             throw error

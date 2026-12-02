@@ -67,7 +67,7 @@ import http.server
 class H(http.server.BaseHTTPRequestHandler):
  def do_POST(self):
   n=int(self.headers.get('Content-Length','0')); self.rfile.read(n)
-  self.send_response(201); self.send_header('Location','/v0.1/scan/42'); self.end_headers()
+  self.send_response(201); self.send_header('Location','/v0.1/scan/42'); self.end_headers(); self.wfile.write(b'\\xff')
  def do_GET(self):
   self.send_response(200); self.send_header('Content-Type','application/json'); self.end_headers(); self.wfile.write(b'{"scan_status":"running"}')
  def log_message(self,*a): pass
@@ -85,7 +85,7 @@ s.handle_request(); s.handle_request(); s.server_close()
         let client = try BurpClient(base: URL(string: "http://127.0.0.1:\(port)")!, guardrail: NetworkGuard(directory: directory))
         let receipt = try await client.startScan(urls: ["https://app.target.test/login?token=fixture-secret"], scope: scope)
         XCTAssertEqual(receipt.outcome, .succeeded)
-        XCTAssertEqual(receipt.resultSHA256, ToolReceipt.hash(Data()))
+        XCTAssertEqual(receipt.resultSHA256, ToolReceipt.hash(Data([0xff])))
         XCTAssertEqual(receipt.targets, ["app.target.test"])
         XCTAssertTrue(receipt.detail.contains("42"), receipt.detail)
         XCTAssertFalse(receipt.argument.contains("fixture-secret"))

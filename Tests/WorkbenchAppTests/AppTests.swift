@@ -81,6 +81,21 @@ final class AppTests:XCTestCase {
         for _ in 0..<100 {if !m.running{break};try await Task.sleep(nanoseconds:50_000_000)}
         XCTAssertFalse(m.running);XCTAssertTrue(m.output.contains("WAMPUM_FIXTURE"));XCTAssertTrue(m.output.contains("Exit: 7"));m.attachOutput();XCTAssertTrue(m.session.prompt.contains("Exit: 7"))
     }
+    @MainActor func testMissingCheckLogAfterExecutionIsReported()async throws{
+        let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        m.command="sleep 1; printf 'LOG_CONTENT'";m.runCheck()
+        let record=try XCTUnwrap(m.lastCheck)
+        let log=m.store.directory.appendingPathComponent(record.logName)
+        try FileManager.default.removeItem(at:log)
+        for _ in 0..<100{if !m.running{break};try await Task.sleep(nanoseconds:50_000_000)}
+
+        XCTAssertFalse(m.running)
+        XCTAssertEqual(m.lastCheck?.state,.completed)
+        XCTAssertEqual(m.lastCheck?.exitCode,0)
+        XCTAssertTrue(m.output.contains("Output log unavailable"))
+        XCTAssertTrue(m.error?.contains("output log could not be read") == true)
+        XCTAssertTrue(m.status.contains("output log is unavailable"))
+    }
     @MainActor func testExternalWarningFreezesCommandWithoutRunning()throws{
         let(root,m)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
         m.command="printf original";m.requestExternalRun();m.command="printf changed"

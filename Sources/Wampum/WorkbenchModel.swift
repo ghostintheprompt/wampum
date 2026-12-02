@@ -1063,7 +1063,7 @@ private struct BuildContextManifest {
 
             // Prove the export by reading the markdown back and hashing the actual bytes written.
             let readBack=try Data(contentsOf:mdURL)
-            let digest=ToolReceipt.hash(String(decoding:readBack,as:UTF8.self))
+            let digest=ToolReceipt.hash(readBack)
             var receipt=ToolReceipt(tool:"report",action:"export",targets:[state.contract.id],argument:bundle.lastPathComponent,outcome:.succeeded,detail:"Exported \(report.findings.count) finding(s) to \(bundle.path). Report bytes read back and hashed.")
             receipt.resultSHA256=digest
             recordToolReceipt(receipt)
@@ -1110,7 +1110,7 @@ private struct BuildContextManifest {
                 func writeFile(_ name:String,_ data:Data) throws {
                     let url=bundle.appendingPathComponent(name)
                     try data.write(to:url,options:[.atomic]);try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
-                    manifest.append(["file":name,"sha256":ToolReceipt.hash(String(decoding:data,as:UTF8.self)),"bytes":String(data.count)])
+                    manifest.append(["file":name,"sha256":ToolReceipt.hash(data),"bytes":String(data.count)])
                 }
                 try writeFile("report.md",Data(report.markdown.utf8))
                 try writeFile("report.json",try enc.encode(report))
@@ -1135,7 +1135,7 @@ private struct BuildContextManifest {
 
                 let readBack=try Data(contentsOf:manifestURL)
                 var r=ToolReceipt(tool:"engagement",action:"export",targets:[state.contract.id],argument:bundle.lastPathComponent,outcome:.succeeded,detail:"Exported engagement \(state.contract.id): \(report.findings.count) finding(s), \(state.ledger.evidence.count) evidence item(s), \(receipts.count) receipt(s), \(events.count) in-scope network event(s). Manifest read back and hashed.")
-                r.resultSHA256=ToolReceipt.hash(String(decoding:readBack,as:UTF8.self))
+                r.resultSHA256=ToolReceipt.hash(readBack)
                 recordToolReceipt(r)
                 reportStatus="Engagement exported to \(bundle.lastPathComponent): report + ledger + \(receipts.count) receipt(s) + \(state.ledger.evidence.count) evidence file(s) + \(events.count) in-scope network event(s), manifest hashed into a receipt."
             }catch{reportStatus="Engagement export failed.";self.error=error.localizedDescription}
@@ -1235,13 +1235,20 @@ private struct BuildContextManifest {
             let command=try CommandPlan.ownedTool(executable:plan.executable,arguments:plan.arguments)
             let started=receipt
             process=try OwnedCommand(plan:command,directory:folder,log:log){ [weak self] exitCode,cancelled in
-                let data=(try? Data(contentsOf:log,options:.mappedIfSafe)) ?? Data()
-                let text=String(decoding:data.prefix(131072),as:UTF8.self)
+                let data:Data?
+                let logReadError:String?
+                do{data=try Data(contentsOf:log,options:.mappedIfSafe);logReadError=nil}
+                catch{data=nil;logReadError=error.localizedDescription}
+                let text=data.map{String(decoding:$0.prefix(131072),as:UTF8.self)} ?? ""
                 Task{@MainActor in
                     guard let self else{return}
                     self.running=false;self.process=nil;self.output=self.output+text+"\nExit: \(exitCode)"
-                    var done=started;done.outcome=cancelled ? .failed:(exitCode==0 ? .succeeded:.failed);done.exitCode=exitCode;done.detail=started.detail+" Exit \(exitCode)."+(cancelled ? " Stopped.":"");done.resultSHA256=ToolReceipt.hash(text)
-                    self.recordToolReceipt(done);self.toolStatus="docker \(done.action): \(done.outcome.rawValue) (exit \(exitCode))."
+                    var done=started;done.outcome=cancelled ? .failed:(exitCode==0 ? .succeeded:.failed);done.exitCode=exitCode;done.detail=started.detail+" Exit \(exitCode)."+(cancelled ? " Stopped.":"")
+                    if let data{done.resultSHA256=ToolReceipt.hash(data);done.detail+=" Full log bytes hashed; display is limited to 128 KiB."}
+                    else{done.resultSHA256=nil;done.detail+=" Output log could not be read; result hash unavailable."}
+                    if let logReadError{self.error="Docker completed with exit \(exitCode), but its output log could not be read: \(logReadError)"}
+                    self.recordToolReceipt(done)
+                    self.toolStatus="docker \(done.action): \(done.outcome.rawValue) (exit \(exitCode))."+(logReadError == nil ? "" : " Output log unreadable; result hash unavailable.")
                 }
             }
         }catch{running=false;process=nil;receipt.outcome = .failed;receipt.detail=error.localizedDescription;recordToolReceipt(receipt);self.error=error.localizedDescription;toolStatus="docker launch failed."}
@@ -1294,13 +1301,20 @@ private struct BuildContextManifest {
             let command=try CommandPlan.ownedTool(executable:plan.executable,arguments:plan.arguments)
             let started=receipt
             process=try OwnedCommand(plan:command,directory:folder,log:log){ [weak self] exitCode,cancelled in
-                let data=(try? Data(contentsOf:log,options:.mappedIfSafe)) ?? Data()
-                let text=String(decoding:data.prefix(131072),as:UTF8.self)
+                let data:Data?
+                let logReadError:String?
+                do{data=try Data(contentsOf:log,options:.mappedIfSafe);logReadError=nil}
+                catch{data=nil;logReadError=error.localizedDescription}
+                let text=data.map{String(decoding:$0.prefix(131072),as:UTF8.self)} ?? ""
                 Task{@MainActor in
                     guard let self else{return}
                     self.running=false;self.process=nil;self.output=self.output+text+"\nExit: \(exitCode)"
-                    var done=started;done.outcome=cancelled ? .failed:(exitCode==0 ? .succeeded:.failed);done.exitCode=exitCode;done.detail=started.detail+" Exit \(exitCode)."+(cancelled ? " Stopped.":"");done.resultSHA256=ToolReceipt.hash(text)
-                    self.recordToolReceipt(done);self.toolStatus="\(done.tool) \(done.action): \(done.outcome.rawValue) (exit \(exitCode))."
+                    var done=started;done.outcome=cancelled ? .failed:(exitCode==0 ? .succeeded:.failed);done.exitCode=exitCode;done.detail=started.detail+" Exit \(exitCode)."+(cancelled ? " Stopped.":"")
+                    if let data{done.resultSHA256=ToolReceipt.hash(data);done.detail+=" Full log bytes hashed; display is limited to 128 KiB."}
+                    else{done.resultSHA256=nil;done.detail+=" Output log could not be read; result hash unavailable."}
+                    if let logReadError{self.error="\(done.tool) completed with exit \(exitCode), but its output log could not be read: \(logReadError)"}
+                    self.recordToolReceipt(done)
+                    self.toolStatus="\(done.tool) \(done.action): \(done.outcome.rawValue) (exit \(exitCode))."+(logReadError == nil ? "" : " Output log unreadable; result hash unavailable.")
                 }
             }
         }catch{running=false;process=nil;receipt.outcome = .failed;receipt.detail=error.localizedDescription;recordToolReceipt(receipt);self.error=error.localizedDescription;toolStatus="\(receipt.tool) launch failed."}
@@ -2592,7 +2606,7 @@ private struct BuildContextManifest {
                 wirelessCaptureCanStop = false
                 let files = try UTMControl.verify(manifest: manifestData, scope: scope, engagementID: engagementID,
                                                   selectedTargets: selectedTargets,
-                                                  expectedScopeSHA256: ToolReceipt.hash(String(decoding: scopeData, as: UTF8.self)),
+                                                  expectedScopeSHA256: ToolReceipt.hash(scopeData),
                                                   expectedAdapterID: adapter)
                 let fileManager = FileManager.default
                 let captureRoot = outDir.deletingLastPathComponent()
@@ -2998,14 +3012,28 @@ private struct BuildContextManifest {
             let startedRecord=record
             let liveHeader=output
             process=try OwnedCommand(plan:plan,directory:folder,log:log) { [weak self] exitCode, cancelled in
-                let data=(try? Data(contentsOf:log,options:.mappedIfSafe)) ?? Data()
-                let text=String(decoding:data.prefix(131072),as:UTF8.self)
+                let data:Data?
+                let logReadError:String?
+                do{data=try Data(contentsOf:log,options:.mappedIfSafe);logReadError=nil}
+                catch{data=nil;logReadError=error.localizedDescription}
+                let text=data.map{String(decoding:$0.prefix(131072),as:UTF8.self)} ?? ""
                 Task { @MainActor in
-                    guard let self else { return };self.checkLogTask?.cancel();self.checkLogTask=nil;self.output = liveHeader + text + "\nState: \(cancelled ? "stopped" : "completed") / Exit: \(exitCode)\nFull log: \(log.path)";self.running=false;self.process=nil
+                    guard let self else { return };self.checkLogTask?.cancel();self.checkLogTask=nil
+                    self.output=liveHeader+text+(logReadError.map{"\nOutput log unavailable: \($0)"} ?? "")+"\nState: \(cancelled ? "stopped" : "completed") / Exit: \(exitCode)\nFull log: \(log.path)"
+                    self.running=false;self.process=nil
                     var completed=startedRecord;completed.state=cancelled ? .stopped:.completed;completed.exitCode=exitCode
-                    do{try CheckRecordStore(directory:self.store.directory).save(completed);self.lastCheck=completed}catch{self.checkRecordBlocked=true;self.error="Check ended but its receipt could not be saved. Existing evidence preserved; further checks blocked."}
+                    var receiptSaveError:String?
+                    do{try CheckRecordStore(directory:self.store.directory).save(completed);self.lastCheck=completed}
+                    catch{self.checkRecordBlocked=true;receiptSaveError="Check ended but its receipt could not be saved. Existing evidence preserved; further checks blocked.";self.error=receiptSaveError}
                     let pendingDocument=self.session.documentJob.map { FileManager.default.fileExists(atPath:URL(fileURLWithPath:$0).appendingPathComponent("pending-review.json").path) } ?? false
-                    self.status=cancelled ? "Check stopped; output preserved." : (exitCode == 3 && pendingDocument ? "Review the chapter to continue." : "Check finished with exit \(exitCode).")
+                    if let logReadError{
+                        let outcome=cancelled ? "stopped":"finished"
+                        self.status="Check \(outcome) with exit \(exitCode), but the output log is unavailable."
+                        let outputReadError="Check \(outcome) with exit \(exitCode), but its output log could not be read: \(logReadError)"
+                        self.error=[receiptSaveError,outputReadError].compactMap{$0}.joined(separator:" ")
+                    }else{
+                        self.status=cancelled ? "Check stopped; output preserved." : (exitCode == 3 && pendingDocument ? "Review the chapter to continue." : "Check finished with exit \(exitCode).")
+                    }
                     if !externalAllowed && !cancelled && exitCode != 0 && (text.contains("Operation not permitted") || text.contains("Permission denied")) {
                         self.error="The command reported a permission error with Network Guard active. A direct outbound connection may have been blocked. Review the output; no external access was granted."
                         Task { try? await self.networkGuard.record(component:"Check runner",destination:"Not captured",decision:"COMMAND_PERMISSION_ERROR",detail:"Permission error under local direct-socket policy; destination and cause need review");self.refreshNetwork() }

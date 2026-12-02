@@ -36,13 +36,25 @@
 - Added Katana and Dalfox file importers. Katana pins only scoped host, scheme, port, redacted path shape, method, and status; Dalfox pins scoped target shapes and allowlisted labels only. Both create review-only source-report leads and discard raw exchanges, payloads, and evidence. Neither importer executes a crawler or scanner.
 - Added gau URL-list import. It checks every URL host against the active case scope, removes queries and fragments, redacts dynamic path segments, deduplicates sanitized URLs, and does not query archive services. No original report bytes are retained by these Swift importers.
 - The native README and punchlist now reflect these capabilities. `swift build --target Wampum`, Swift test-source parsing, `git diff --check`, and isolated runtime smoke checks for the three new importers passed. XCTest execution remains blocked because this Command Line Tools installation lacks XCTest and Xcode is unavailable. No scanner, archive service, or target was contacted.
-- The original Swift importer implementation is committed and present on `main` / `origin/main` as `aad1b3e`. The source-hash follow-up, related tests, and current documentation updates are local and uncommitted.
+- The original Swift importer implementation is committed as `aad1b3e`; source-report receipt hashes and their tests/docs are committed as `c778704`, both present on `main` / `origin/main`. The exact-output-byte follow-up and current status notes are local and uncommitted.
 
 ## Offline report source hashes — December 1
 
 - All eight native offline report importers now put the SHA-256 of the exact original input bytes in each corresponding tool receipt. The source bytes are not retained; the existing result hash still identifies each minimized, pinned record.
 - Receipt details show the source hash when present. Optional Codable metadata keeps older receipts readable. Regression coverage checks each importer and legacy-receipt decoding.
 - `swift build --target Wampum`, Swift parsing of the updated regression tests, and `git diff --check` pass. `swift test --filter ToolReceiptTests` remains blocked because this Command Line Tools installation cannot import `XCTest`.
+
+## Exact receipt byte hashes — December 1
+
+- Burp response receipts, report exports, engagement manifests, and successful Docker/recon runs now hash exact `Data` bytes instead of lossy decoded text. Command receipts hash the full saved log; the UI still displays only the first 128 KiB.
+- If a command log cannot be read after execution, the receipt retains the known process exit result but omits the result hash and surfaces the read failure instead of hashing empty fallback data.
+- Added a loopback Burp fixture with a non-UTF-8 response byte to distinguish exact-byte hashing from replacement-character hashing. Updated export assertions to compare hashes against bytes read from disk.
+- `swift build --target Wampum`, Swift parsing of changed tests, and `git diff --check` pass. XCTest remains blocked because the selected Command Line Tools cannot import `XCTest`.
+
+## Check output-read failures — December 1
+
+- The generic reviewed-check runner now reports a missing/unreadable completion log in its output, status, and error state instead of presenting empty output as if the check completed normally. The process exit code and completion record remain available.
+- Added a regression case that removes a temporary check log while its local process is running. It is parsed but cannot be executed here because XCTest is unavailable; no external target is contacted.
 
 ## Verification — November 15
 

@@ -53,7 +53,7 @@ final class ReportAppTests: XCTestCase {
         let exportReceipt = model.toolReceipts.last { $0.tool == "report" && $0.action == "export" }
         XCTAssertNotNil(exportReceipt)
         let onDisk = try Data(contentsOf: mdURL)
-        XCTAssertEqual(exportReceipt?.resultSHA256, ToolReceipt.hash(String(decoding: onDisk, as: UTF8.self)))
+        XCTAssertEqual(exportReceipt?.resultSHA256, ToolReceipt.hash(onDisk))
     }
 
     @MainActor func testEmptyLedgerExportsNoFindingsNoCrash() throws {

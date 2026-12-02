@@ -89,7 +89,7 @@ final class MultiEngagementAppTests: XCTestCase {
         let exportReceipt = model.toolReceipts.last { $0.tool == "engagement" && $0.action == "export" }
         XCTAssertNotNil(exportReceipt)
         let manifestBytes = try Data(contentsOf: b.appendingPathComponent("manifest.json"))
-        XCTAssertEqual(exportReceipt?.resultSHA256, ToolReceipt.hash(String(decoding: manifestBytes, as: UTF8.self)))
+        XCTAssertEqual(exportReceipt?.resultSHA256, ToolReceipt.hash(manifestBytes))
     }
 
     @MainActor func testLedgerImportRefusesAnotherEngagementsLedger() throws {
