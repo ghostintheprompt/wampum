@@ -49,7 +49,10 @@ import WorkbenchCore
                         .disabled(model.busy || model.session.messages.isEmpty)
                 }
                 Divider()
-                Button("Import Case Contract…", action: model.importResearchContract)
+                Button("New Engagement…") { model.showNewEngagementSheet = true }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                    .disabled(model.busy || model.showRequestReview)
+                Button("Import Saved Contract JSON…", action: model.importResearchContract)
                     .disabled(model.busy || model.showRequestReview)
                 Button("Launch 1-Click Playtest Lab", action: model.launchPlaytestLabAndScope)
                     .disabled(model.busy)
@@ -68,7 +71,10 @@ import WorkbenchCore
                 Button("Review Document Check…", action: model.reviewDocumentCheck)
                     .disabled(model.busy || model.running || model.session.documentJob == nil)
                 Divider()
-                Button("Setup & Readiness…") { model.showReadinessSheet = true }
+                Button("Toolchain Readiness…") { model.showReadinessSheet = true }
+                Button("Model SHA-256 Integrity…") { model.showIntegritySheet = true }
+                Button("External MCP Controller…") { model.showControllerSheet = true }
+                Divider()
                 Button("Save Checkpoint", action: model.snapshot)
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                 Button("Restore Checkpoint…", action: model.restoreCheckpoint)
@@ -125,6 +131,10 @@ struct WorkbenchView: View {
     }
 
     var body: some View {
+        withReviewSheets(withSystemSheets(withConfirmationDialogs(withLifecycle(mainShell))))
+    }
+
+    private var mainShell: some View {
         VStack(spacing: 0) {
             topHeaderBar
             Rectangle().fill(WampumPalette.border).frame(height: 1)
@@ -141,12 +151,8 @@ struct WorkbenchView: View {
                         codeWorkspace
                     case .browser:
                         BrowserPanel(model: model, showInspector: showRightDrawer, onOpenChat: { surface = .code; showRightDrawer = true })
-                    case .recon, .artex, .access, .ai, .wireless, .findings:
+                    case .recon, .access, .wireless, .findings, .swarm:
                         ToolsPanel(model: model, activeSurface: surface, showReceiptsDrawer: showRightDrawer)
-                    case .integrity:
-                        IntegrityPanel(model: model.integrity)
-                    case .controller:
-                        ControllerPanel(model: model, openBrowser: { surface = .browser })
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -157,77 +163,134 @@ struct WorkbenchView: View {
         }
         .background(WampumPalette.canvas)
         .tint(WampumPalette.accent)
-        .task {
-            while !Task.isCancelled {
-                model.controller.poll(model: model)
-                do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+    }
+
+    private func withLifecycle<V: View>(_ content: V) -> some View {
+        content
+            .task {
+                while !Task.isCancelled {
+                    model.controller.poll(model: model)
+                    do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+                }
             }
-        }
-        .onReceive(model.$session.debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
-            model.persist()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            model.shutdown()
-        }
-        .onChange(of: detail) { _, value in
-            if value == .network { model.refreshNetwork() }
-        }
-        .onChange(of: model.session.file) { _, _ in
-            inFileSearchStatus = ""
-        }
-        .onChange(of: model.session.project) { _, _ in
-            projectSearchQuery = ""
-            model.projectSearchResults = []
-            model.projectSearchStatus = "Search saved text files in the open folder."
-        }
-        .onChange(of: model.session.model) { _, _ in
-            Task { await model.inspectModel() }
-        }
-        .confirmationDialog("Allow external network for this command?", isPresented: $model.showNetworkConfirmation, titleVisibility: .visible) {
-            Button("Allow for This Run", action: model.allowExternalRun)
-            Button("Cancel", role: .cancel, action: model.cancelExternalRun)
-        } message: {
-            Text("Grant applies to this single execution only.\n\n" + model.pendingNetworkCommand)
-        }
-        .confirmationDialog("Review Project Task", isPresented: $model.showCheckTaskReview, titleVisibility: .visible) {
-            Button("Run Locally", action: model.runReviewedCheckTask)
-            Button("Cancel", role: .cancel, action: model.cancelCheckTaskReview)
-        } message: {
-            Text("Task: \(model.pendingCheckTask?.name ?? "Unavailable")\nSource: \(model.pendingCheckTask?.source ?? "Unavailable")\nCommand: \(model.pendingCheckTask?.command ?? "Unavailable")\nDirectory: \(model.pendingCheckTaskDirectory)\nNetwork: loopback-restricted.")
-        }
-        .confirmationDialog("Close unsaved draft?", isPresented: Binding(get: { model.pendingCloseTab != nil }, set: { if !$0 { model.pendingCloseTab = nil } }), titleVisibility: .visible) {
-            if let path = model.pendingCloseTab {
-                Button("Save and Close") { model.saveAndCloseTab(path) }
-                Button("Discard Draft", role: .destructive) { model.closeEditorTab(path, discardChanges: true) }
+            .onReceive(model.$session.debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
+                model.persist()
             }
-            Button("Cancel", role: .cancel) { model.pendingCloseTab = nil }
-        } message: {
-            Text("Save or discard \(model.pendingCloseTab ?? "this file"). Discarded drafts are backed up in a local checkpoint.")
-        }
-        .confirmationDialog("Clear workspace history and sticky state?", isPresented: $model.showClearHistoryConfirmation, titleVisibility: .visible) {
-            Button("Clear History & Reset Workspace", role: .destructive, action: model.clearWorkspaceHistory)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Closes any open folder and clears recent folders, imported scenarios, checkpoints, saved check logs, and transient browser captures. Case evidence pins and Keychain items are preserved.")
-        }
-        .alert("Wampum", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
-            Button("OK") { model.error = nil }
-        } message: {
-            Text(model.error ?? "")
-        }
-        .sheet(isPresented: $model.showReadinessSheet) { ReadinessPanel(model: model) }
-        .sheet(isPresented: $model.showQualityReview) { ResearchQualityView(model: model) }
-        .sheet(isPresented: $model.showResearchSections) { ResearchSectionsView(model: model) }
-        .sheet(isPresented: $model.showSourceCoverage) {
-            if let state = model.session.researchCase {
-                ResearchCoverageView(model: model, state: state)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                model.shutdown()
             }
-        }
-        .sheet(isPresented: $model.showRequestReview, onDismiss: model.cancelRequestReview) { requestReviewSheet }
-        .sheet(isPresented: $model.showProbeReview) { probeReviewSheet }
-        .sheet(isPresented: $model.showDocumentReview) { documentReviewSheet }
-        .sheet(isPresented: $model.showProposal) { proposalReviewSheet }
-        .sheet(isPresented: $model.showPatchReview, onDismiss: model.cancelPatchReview) { patchReviewSheet }
+            .onChange(of: detail) { _, value in
+                if value == .network { model.refreshNetwork() }
+            }
+            .onChange(of: model.session.file) { _, _ in
+                inFileSearchStatus = ""
+            }
+            .onChange(of: model.session.project) { _, _ in
+                projectSearchQuery = ""
+                model.projectSearchResults = []
+                model.projectSearchStatus = "Search saved text files in the open folder."
+            }
+            .onChange(of: model.session.model) { _, _ in
+                Task { await model.inspectModel() }
+            }
+            .onAppear {
+                let startEnv = ProcessInfo.processInfo.environment["WAMPUM_START_SURFACE"]?.lowercased()
+                if startEnv == "integrity" { model.showIntegritySheet = true }
+                else if startEnv == "controller" { model.showControllerSheet = true }
+            }
+    }
+
+    private func withConfirmationDialogs<V: View>(_ content: V) -> some View {
+        content
+            .confirmationDialog("Allow external network for this command?", isPresented: $model.showNetworkConfirmation, titleVisibility: .visible) {
+                Button("Allow for This Run", action: model.allowExternalRun)
+                Button("Cancel", role: .cancel, action: model.cancelExternalRun)
+            } message: {
+                Text("Grant applies to this single execution only.\n\n" + model.pendingNetworkCommand)
+            }
+            .confirmationDialog("Review Project Task", isPresented: $model.showCheckTaskReview, titleVisibility: .visible) {
+                Button("Run Locally", action: model.runReviewedCheckTask)
+                Button("Cancel", role: .cancel, action: model.cancelCheckTaskReview)
+            } message: {
+                Text("Task: \(model.pendingCheckTask?.name ?? "Unavailable")\nSource: \(model.pendingCheckTask?.source ?? "Unavailable")\nCommand: \(model.pendingCheckTask?.command ?? "Unavailable")\nDirectory: \(model.pendingCheckTaskDirectory)\nNetwork: loopback-restricted.")
+            }
+            .confirmationDialog("Close unsaved draft?", isPresented: Binding(get: { model.pendingCloseTab != nil }, set: { if !$0 { model.pendingCloseTab = nil } }), titleVisibility: .visible) {
+                if let path = model.pendingCloseTab {
+                    Button("Save and Close") { model.saveAndCloseTab(path) }
+                    Button("Discard Draft", role: .destructive) { model.closeEditorTab(path, discardChanges: true) }
+                }
+                Button("Cancel", role: .cancel) { model.pendingCloseTab = nil }
+            } message: {
+                Text("Save or discard \(model.pendingCloseTab ?? "this file"). Discarded drafts are backed up in a local checkpoint.")
+            }
+            .confirmationDialog("Clear workspace history and sticky state?", isPresented: $model.showClearHistoryConfirmation, titleVisibility: .visible) {
+                Button("Clear History & Reset Workspace", role: .destructive, action: model.clearWorkspaceHistory)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Closes any open folder and clears recent folders, imported scenarios, checkpoints, saved check logs, and transient browser captures. Case evidence pins and Keychain items are preserved.")
+            }
+            .alert("Wampum", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+                Button("OK") { model.error = nil }
+            } message: {
+                Text(model.error ?? "")
+            }
+    }
+
+    private func withSystemSheets<V: View>(_ content: V) -> some View {
+        content
+            .sheet(isPresented: $model.showNewEngagementSheet) { NewEngagementSheet(model: model) }
+            .sheet(isPresented: $model.showReadinessSheet) { ReadinessPanel(model: model) }
+            .sheet(isPresented: $model.showIntegritySheet) {
+                VStack(spacing: 0) {
+                    HStack {
+                        Spacer()
+                        Button("Done") { model.showIntegritySheet = false }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .background(WampumPalette.sidebar)
+                    IntegrityPanel(model: model.integrity)
+                }
+                .frame(minWidth: 860, idealWidth: 960, minHeight: 580, idealHeight: 680)
+                .background(WampumPalette.canvas)
+            }
+            .sheet(isPresented: $model.showControllerSheet) {
+                VStack(spacing: 0) {
+                    HStack {
+                        Spacer()
+                        Button("Done") { model.showControllerSheet = false }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .background(WampumPalette.sidebar)
+                    ControllerPanel(model: model, openBrowser: {
+                        model.showControllerSheet = false
+                        surface = .browser
+                    })
+                }
+                .frame(minWidth: 840, idealWidth: 920, minHeight: 540, idealHeight: 640)
+                .background(WampumPalette.canvas)
+            }
+            .sheet(isPresented: $model.showQualityReview) { ResearchQualityView(model: model) }
+            .sheet(isPresented: $model.showResearchSections) { ResearchSectionsView(model: model) }
+    }
+
+    private func withReviewSheets<V: View>(_ content: V) -> some View {
+        content
+            .sheet(isPresented: $model.showSourceCoverage) {
+                if let state = model.session.researchCase {
+                    ResearchCoverageView(model: model, state: state)
+                }
+            }
+            .sheet(isPresented: $model.showRequestReview, onDismiss: model.cancelRequestReview) { requestReviewSheet }
+            .sheet(isPresented: $model.showProbeReview) { probeReviewSheet }
+            .sheet(isPresented: $model.showDocumentReview) { documentReviewSheet }
+            .sheet(isPresented: $model.showProposal) { proposalReviewSheet }
+            .sheet(isPresented: $model.showPatchReview, onDismiss: model.cancelPatchReview) { patchReviewSheet }
     }
 
     // MARK: - Top Header Bar
@@ -266,16 +329,13 @@ struct WorkbenchView: View {
                 }
             }
 
-            Button {
-                model.showReadinessSheet = true
-            } label: {
-                Label("Readiness", systemImage: "checklist")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .controlSize(.small)
-            .help("Inspect local CLI binaries, Playwright Chrome bridge, Ollama, and UTM readiness")
-
             Menu {
+                Button("Toolchain Readiness…") { model.showReadinessSheet = true }
+                Button("Model SHA-256 Integrity…") { model.showIntegritySheet = true }
+                Button("External MCP Controller…" + (model.controller.enabled ? " (Active)" : "")) {
+                    model.showControllerSheet = true
+                }
+                Divider()
                 Button("Save Checkpoint", action: model.snapshot)
                 Button("Restore Checkpoint…", action: model.restoreCheckpoint)
                 if !model.labs.isEmpty {
@@ -287,24 +347,22 @@ struct WorkbenchView: View {
                     model.showClearHistoryConfirmation = true
                 }
             } label: {
-                Label("History", systemImage: "clock.arrow.circlepath")
+                Label("System", systemImage: "slider.horizontal.3")
                     .font(.system(size: 12, weight: .medium))
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
 
-            if surface == .code || surface == .browser || surface.isSecurityTool {
-                Button {
-                    showRightDrawer.toggle()
-                } label: {
-                    Image(systemName: "sidebar.trailing")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(showRightDrawer ? WampumPalette.textPrimary : WampumPalette.textSecondary)
-                        .frame(width: 28, height: 26)
-                }
-                .buttonStyle(.plain)
-                .help("Toggle inspector / receipts drawer")
+            Button {
+                showRightDrawer.toggle()
+            } label: {
+                Image(systemName: "sidebar.trailing")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(showRightDrawer ? WampumPalette.textPrimary : WampumPalette.textSecondary)
+                    .frame(width: 28, height: 26)
             }
+            .buttonStyle(.plain)
+            .help("Toggle inspector / receipts drawer")
         }
         .padding(.horizontal, 12)
         .frame(height: 44)
@@ -354,10 +412,11 @@ struct WorkbenchView: View {
         let contract = model.session.researchCase?.contract
         let scopeItems = (contract?.authorizedScope ?? []) + (contract?.allowedCIDRs ?? [])
         return Menu {
-            Button("Import Case Contract…", action: model.importResearchContract)
+            Button("New Engagement…") { model.showNewEngagementSheet = true }
             Button(model.playtestPort > 0 ? "Reset 1-Click Playtest Lab (:\(String(model.playtestPort)))" : "Start 1-Click Playtest Lab (Loopback)") {
                 model.launchPlaytestLabAndScope()
             }
+            Button("Import Saved Contract JSON…", action: model.importResearchContract)
             if contract != nil {
                 Divider()
                 Button("Capture Case Source…", action: model.captureCaseSource)
@@ -401,15 +460,14 @@ struct WorkbenchView: View {
         case .browser:
             return model.browser.connected ? "Live" : nil
         case .recon:
-            return model.rankedReconLeads.isEmpty ? nil : "\(model.rankedReconLeads.count)"
-        case .artex:
             let pending = model.artexState.intents.filter { $0.state == .awaitingApproval }.count
-            return pending > 0 ? "\(pending)" : nil
+            let total = model.rankedReconLeads.count + pending
+            return total > 0 ? "\(total)" : nil
         case .findings:
             let count = model.session.researchCase?.ledger.facts.count ?? 0
             return count > 0 ? "\(count)" : nil
-        case .controller:
-            return model.controller.enabled ? "On" : nil
+        case .swarm:
+            return model.gymResults.isEmpty ? nil : "\(model.gymResults.count)"
         default:
             return nil
         }
@@ -1086,8 +1144,40 @@ struct WorkbenchView: View {
                     }
                 }
 
-                WorkbenchCard("Authorized Scope", subtitle: "Included in every model request", icon: "target") {
-                    DarkTextEditor(text: $model.session.scope, placeholder: "*.client.test\n10.20.0.0/24", minHeight: 84)
+                if let contract = model.session.researchCase?.contract {
+                    let allScope = contract.authorizedScope + contract.allowedCIDRs
+                    WorkbenchCard(
+                        "Active Engagement RoE (\(contract.id))",
+                        subtitle: "Automatically bound to all security tools and model prompts",
+                        icon: "checkmark.shield",
+                        trailing: {
+                            Button("New…") { model.showNewEngagementSheet = true }
+                                .controlSize(.mini)
+                        }
+                    ) {
+                        Text(allScope.isEmpty ? "No outbound targets authorized." : allScope.joined(separator: "\n"))
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(WampumPalette.emerald)
+                            .textSelection(.enabled)
+                        if !contract.excludedPaths.isEmpty {
+                            Text("Excluded paths: " + contract.excludedPaths.joined(separator: ", "))
+                                .font(.system(size: 11))
+                                .foregroundStyle(WampumPalette.textMuted)
+                        }
+                    }
+                } else {
+                    WorkbenchCard(
+                        "Engagement Scope",
+                        subtitle: "Create a structured RoE contract or add scratch notes for chat",
+                        icon: "target",
+                        trailing: {
+                            Button("New Engagement…") { model.showNewEngagementSheet = true }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.mini)
+                        }
+                    ) {
+                        DarkTextEditor(text: $model.session.scope, placeholder: "Scratch scope notes (create an Engagement above to unlock active security tools)…", minHeight: 72)
+                    }
                 }
 
                 WorkbenchCard("Session Notes & Handoff", icon: "note.text") {
@@ -1815,5 +1905,131 @@ struct ScenarioMemoryView: View {
             }
         }
         .padding(.top, 4)
+    }
+}
+
+struct NewEngagementSheet: View {
+    @ObservedObject var model: WorkbenchModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var engagementID = "ENG-" + {
+        let df = DateFormatter(); df.dateFormat = "yyyyMMdd"
+        return df.string(from: Date())
+    }()
+    @State private var objective = ""
+    @State private var scopeLines = ""
+    @State private var portsText = ""
+    @State private var excludedPaths = "/admin/delete, /logout"
+    @State private var wirelessLines = ""
+    @State private var validationError: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("New Engagement Contract")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(WampumPalette.textPrimary)
+                    Text("Generates a SHA-256-bound RoE contract locally and unlocks scoped tools.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(WampumPalette.textSecondary)
+                }
+                Spacer()
+                Button("Import JSON Instead…") {
+                    dismiss()
+                    model.importResearchContract()
+                }
+                .controlSize(.small)
+            }
+
+            WorkbenchCard("Identity & Scope", icon: "checkmark.shield") {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Engagement ID").font(.system(size: 11, weight: .semibold)).foregroundStyle(WampumPalette.textMuted)
+                        TextField("ENG-ACME-2026", text: $engagementID)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    .frame(width: 210)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Objective").font(.system(size: 11, weight: .semibold)).foregroundStyle(WampumPalette.textMuted)
+                        TextField("Authorized web/API assessment", text: $objective)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Authorized Hosts, Wildcards, or CIDRs (one per line or comma-separated)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(WampumPalette.textMuted)
+                    DarkTextEditor(
+                        text: $scopeLines,
+                        placeholder: "*.staging.client.test\napi.client.test\n10.20.0.0/24",
+                        minHeight: 86
+                    )
+                }
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Allowed Ports (blank = all)").font(.system(size: 11, weight: .semibold)).foregroundStyle(WampumPalette.textMuted)
+                        TextField("80, 443, 8443", text: $portsText)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    .frame(width: 210)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Excluded Paths (optional)").font(.system(size: 11, weight: .semibold)).foregroundStyle(WampumPalette.textMuted)
+                        TextField("/admin/delete, /billing/charge", text: $excludedPaths)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                }
+
+                DisclosureGroup("Optional 802.11 Wireless Scope (BSSID + Channel)") {
+                    DarkTextEditor(
+                        text: $wirelessLines,
+                        placeholder: "AA:BB:CC:DD:EE:FF 36 CorpGuest",
+                        minHeight: 58
+                    )
+                    .padding(.top, 4)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(WampumPalette.textSecondary)
+            }
+
+            if let validationError {
+                Text(validationError)
+                    .font(.system(size: 12))
+                    .foregroundStyle(WampumPalette.crimson)
+                    .textSelection(.enabled)
+            }
+
+            HStack {
+                Button("Cancel") { dismiss() }
+                Spacer()
+                Button("Create Engagement") {
+                    do {
+                        try model.createEngagementContract(
+                            id: engagementID,
+                            objective: objective,
+                            scopeLines: scopeLines,
+                            portsText: portsText,
+                            excludedPathsText: excludedPaths,
+                            wirelessLines: wirelessLines
+                        )
+                        validationError = nil
+                        dismiss()
+                    } catch {
+                        validationError = error.localizedDescription
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 640)
+        .background(WampumPalette.canvas)
     }
 }

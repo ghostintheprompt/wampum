@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 import WorkbenchCore
 
 private enum ReconSubTab: String, CaseIterable, Identifiable {
-    case scanners = "Active Scanners"
+    case scanners = "Scanners"
+    case planner = "ARTEX Planner"
     case proxies = "Proxies & OOB"
     case imports = "Import & Leads"
     case docker = "Docker"
@@ -164,11 +165,9 @@ struct ToolsPanel: View {
                         switch activeSurface {
                         case .recon:
                             reconWorkspace
-                        case .artex:
-                            artexWorkspace
                         case .access:
                             accessWorkspace
-                        case .ai:
+                        case .swarm:
                             aiWorkspace
                         case .wireless:
                             wirelessWorkspace
@@ -221,14 +220,16 @@ struct ToolsPanel: View {
             Spacer()
 
             if model.session.researchCase == nil {
-                Button("Import Contract…", action: model.importResearchContract)
+                Button("New Engagement…") { model.showNewEngagementSheet = true }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                Button("Import JSON…", action: model.importResearchContract)
                     .controlSize(.small)
             }
             if model.playtestPort == 0 {
                 Button("1-Click Playtest Lab") {
                     model.launchPlaytestLabAndScope()
                 }
-                .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }
         }
@@ -295,6 +296,9 @@ struct ToolsPanel: View {
                         }
                     }
                 }
+
+            case .planner:
+                artexWorkspace
 
             case .proxies:
                 WorkbenchCard("Caido Loopback Sync", subtitle: "Synchronizes active RoE hosts to a local Caido GraphQL listener", icon: "arrow.triangle.2.circlepath") {
@@ -604,14 +608,10 @@ struct ToolsPanel: View {
                             .font(.system(size: 12, design: .monospaced))
                             .textFieldStyle(.roundedBorder)
                     }
-                    TextField("Object IDs (comma or space separated, e.g. 1001, 1002)", text: sweepBind(\.sweepIDs))
+                    TextField("Object IDs (comma or space separated, e.g. 101, 202)", text: sweepBind(\.sweepIDs))
                         .font(.system(size: 12, design: .monospaced))
                         .textFieldStyle(.roundedBorder)
-                    DarkTextEditor(
-                        text: sweepBind(\.sweepIdentities),
-                        placeholder: "label | owned_id1,owned_id2 | Authorization: Bearer TOKEN",
-                        minHeight: 72
-                    )
+                    BolaRowsEditor(rawText: sweepBind(\.sweepIdentities))
                     HStack {
                         Button("Run BOLA Sweep") {
                             model.runBolaSweep(
@@ -643,7 +643,7 @@ struct ToolsPanel: View {
                             .font(.system(size: 12, design: .monospaced))
                             .textFieldStyle(.roundedBorder)
                     }
-                    DarkTextEditor(text: $acIdentities, placeholder: "role | authorized|denied | Header: value", minHeight: 72)
+                    IdentityMatrixRowsEditor(rawText: $acIdentities)
                     Button("Run Identity Matrix") {
                         model.runIdentityMatrix(method: acMethod, urlString: acURL.trimmingCharacters(in: .whitespaces), identities: parseIdentities(acIdentities))
                     }
@@ -1305,5 +1305,182 @@ struct ToolsPanel: View {
         .padding(20)
         .frame(width: 680)
         .background(WampumPalette.canvas)
+    }
+}
+
+private struct BolaEditableRow: Identifiable, Equatable {
+    let id = UUID()
+    var label: String
+    var ownedIDs: String
+    var headers: String
+}
+
+private struct BolaRowsEditor: View {
+    @Binding var rawText: String
+    @State private var rows: [BolaEditableRow] = []
+    @State private var showRaw = false
+
+    private static func decode(_ text: String) -> [BolaEditableRow] {
+        let parsed = text.split(separator: "\n", omittingEmptySubsequences: true).map { line -> BolaEditableRow in
+            let parts = line.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            return BolaEditableRow(
+                label: parts.count > 0 ? parts[0] : "",
+                ownedIDs: parts.count > 1 ? parts[1] : "",
+                headers: parts.count > 2 ? parts[2] : ""
+            )
+        }
+        return parsed.isEmpty
+            ? [BolaEditableRow(label: "tenant-a", ownedIDs: "101", headers: "Authorization: Bearer TOKEN_A")]
+            : parsed
+    }
+
+    private static func encode(_ rows: [BolaEditableRow]) -> String {
+        rows.filter { !$0.label.trimmingCharacters(in: .whitespaces).isEmpty }
+            .map { "\($0.label) | \($0.ownedIDs) | \($0.headers)" }
+            .joined(separator: "\n")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Identity").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(WampumPalette.textMuted).frame(width: 110, alignment: .leading)
+                Text("Owned IDs").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(WampumPalette.textMuted).frame(width: 110, alignment: .leading)
+                Text("Auth Header(s)").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(WampumPalette.textMuted)
+                Spacer()
+                Button("+ Add Identity") {
+                    rows.append(BolaEditableRow(label: "user-\(rows.count + 1)", ownedIDs: "", headers: "Authorization: Bearer "))
+                    rawText = Self.encode(rows)
+                }
+                .controlSize(.mini)
+            }
+
+            ForEach($rows) { $row in
+                HStack(spacing: 8) {
+                    TextField("tenant-a", text: $row.label)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 110)
+                    TextField("101, 102", text: $row.ownedIDs)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 110)
+                    TextField("Authorization: Bearer …", text: $row.headers)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                    Button {
+                        rows.removeAll { $0.id == row.id }
+                        rawText = Self.encode(rows)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(WampumPalette.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(rows.count <= 1)
+                }
+            }
+            .onChange(of: rows) { _, updated in
+                let encoded = Self.encode(updated)
+                if encoded != rawText { rawText = encoded }
+            }
+
+            DisclosureGroup("Bulk Pipe-Delimited Text", isExpanded: $showRaw) {
+                DarkTextEditor(text: $rawText, placeholder: "label | owned_id1,owned_id2 | Header: value", minHeight: 58)
+                    .padding(.top, 4)
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(WampumPalette.textMuted)
+        }
+        .onAppear { rows = Self.decode(rawText) }
+        .onChange(of: rawText) { _, newValue in
+            if Self.encode(rows) != newValue {
+                rows = Self.decode(newValue)
+            }
+        }
+    }
+}
+
+private struct MatrixEditableRow: Identifiable, Equatable {
+    let id = UUID()
+    var label: String
+    var authorized: Bool
+    var headers: String
+}
+
+private struct IdentityMatrixRowsEditor: View {
+    @Binding var rawText: String
+    @State private var rows: [MatrixEditableRow] = []
+
+    private static func decode(_ text: String) -> [MatrixEditableRow] {
+        let parsed = text.split(separator: "\n", omittingEmptySubsequences: true).map { line -> MatrixEditableRow in
+            let parts = line.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            let auth = parts.count > 1 ? parts[1].lowercased().hasPrefix("auth") : false
+            return MatrixEditableRow(
+                label: parts.count > 0 ? parts[0] : "",
+                authorized: auth,
+                headers: parts.count > 2 ? parts[2] : ""
+            )
+        }
+        return parsed.isEmpty
+            ? [MatrixEditableRow(label: "admin", authorized: true, headers: "Authorization: Bearer ADMIN")]
+            : parsed
+    }
+
+    private static func encode(_ rows: [MatrixEditableRow]) -> String {
+        rows.filter { !$0.label.trimmingCharacters(in: .whitespaces).isEmpty }
+            .map { "\($0.label) | \($0.authorized ? "authorized" : "denied") | \($0.headers)" }
+            .joined(separator: "\n")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Role").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(WampumPalette.textMuted).frame(width: 100, alignment: .leading)
+                Text("Expected").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(WampumPalette.textMuted).frame(width: 110, alignment: .leading)
+                Text("Header(s)").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(WampumPalette.textMuted)
+                Spacer()
+                Button("+ Add Role") {
+                    rows.append(MatrixEditableRow(label: "role-\(rows.count + 1)", authorized: false, headers: ""))
+                    rawText = Self.encode(rows)
+                }
+                .controlSize(.mini)
+            }
+
+            ForEach($rows) { $row in
+                HStack(spacing: 8) {
+                    TextField("owner", text: $row.label)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 100)
+                    Picker("", selection: $row.authorized) {
+                        Text("Authorized").tag(true)
+                        Text("Denied").tag(false)
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                    TextField("Authorization: Bearer … (blank = anon)", text: $row.headers)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                    Button {
+                        rows.removeAll { $0.id == row.id }
+                        rawText = Self.encode(rows)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(WampumPalette.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(rows.count <= 1)
+                }
+            }
+            .onChange(of: rows) { _, updated in
+                let encoded = Self.encode(updated)
+                if encoded != rawText { rawText = encoded }
+            }
+        }
+        .onAppear { rows = Self.decode(rawText) }
+        .onChange(of: rawText) { _, newValue in
+            if Self.encode(rows) != newValue {
+                rows = Self.decode(newValue)
+            }
+        }
     }
 }

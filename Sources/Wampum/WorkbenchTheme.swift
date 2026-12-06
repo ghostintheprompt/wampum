@@ -4,27 +4,24 @@ enum WorkbenchSurface: String, CaseIterable, Identifiable {
     case code = "Code"
     case browser = "Browser"
     case recon = "Recon"
-    case artex = "ARTEX"
     case access = "Access"
-    case ai = "AI Red Team"
     case wireless = "Wireless"
     case findings = "Findings"
-    case integrity = "Integrity"
-    case controller = "Controller"
+    case swarm = "Swarm Gym"
 
     var id: String { rawValue }
 
     enum Section: String, CaseIterable {
-        case workspace = "Workspace"
-        case security = "Security & Audit"
-        case governance = "Governance"
+        case build = "Build"
+        case engagement = "Engagement"
+        case lab = "Adversarial Lab"
     }
 
     var section: Section {
         switch self {
-        case .code, .browser: return .workspace
-        case .recon, .artex, .access, .ai, .wireless, .findings: return .security
-        case .integrity, .controller: return .governance
+        case .code, .browser: return .build
+        case .recon, .access, .wireless, .findings: return .engagement
+        case .swarm: return .lab
         }
     }
 
@@ -33,32 +30,26 @@ enum WorkbenchSurface: String, CaseIterable, Identifiable {
         case .code: return "chevron.left.forwardslash.chevron.right"
         case .browser: return "globe"
         case .recon: return "antenna.radiowaves.left.and.right"
-        case .artex: return "point.3.connected.trianglepath.dotted"
         case .access: return "key.horizontal"
-        case .ai: return "sparkles.rectangle.stack"
         case .wireless: return "wifi.router"
         case .findings: return "checkmark.shield"
-        case .integrity: return "checkmark.seal"
-        case .controller: return "terminal"
+        case .swarm: return "cpu"
         }
     }
 
     var isSecurityTool: Bool {
-        section == .security
+        section == .engagement || section == .lab
     }
 
     static func fromStartEnvironment(_ raw: String?) -> WorkbenchSurface {
         guard let raw else { return .code }
         switch raw.lowercased() {
-        case "integrity": return .integrity
         case "browser": return .browser
-        case "tools", "recon": return .recon
-        case "artex": return .artex
+        case "tools", "recon", "artex": return .recon
         case "access": return .access
-        case "ai": return .ai
+        case "ai", "swarm", "gym": return .swarm
         case "wireless": return .wireless
         case "findings": return .findings
-        case "controller": return .controller
         default: return .code
         }
     }

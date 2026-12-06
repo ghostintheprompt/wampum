@@ -143,6 +143,9 @@ private struct BuildContextManifest {
     @Published var recentProjects:[String]=[]
     @Published var showClearHistoryConfirmation=false
     @Published var showReadinessSheet=false
+    @Published var showNewEngagementSheet=false
+    @Published var showIntegritySheet=false
+    @Published var showControllerSheet=false
     @Published var gymResults:[AdversarialGym.TrialResult]=[]
     @Published var gymBusy=false
     @Published var gymStageStatus="Disposable Red/Blue Swarm Gym idle."
