@@ -40,10 +40,16 @@ public struct KeychainCredentialStore {
         var query = baseQuery(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip
 
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
+        if status == errSecInteractionNotAllowed || status == errSecAuthFailed {
+            // Item belongs to a prior ad-hoc build's CDHash; clear stale entry rather than deadlocking @MainActor
+            _ = SecItemDelete(baseQuery(account: account) as CFDictionary)
+            return nil
+        }
         guard status == errSecSuccess, let data = result as? Data else {
             throw keychainError("read", status: status)
         }
@@ -63,13 +69,20 @@ public struct KeychainCredentialStore {
             throw keychainError("save", status: status)
         }
 
+        var updateQuery = baseQuery(account: account)
+        updateQuery[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip
         let updateStatus = SecItemUpdate(
-            baseQuery(account: account) as CFDictionary,
+            updateQuery as CFDictionary,
             [kSecValueData as String: data] as CFDictionary
         )
-        guard updateStatus == errSecSuccess else {
-            throw keychainError("update", status: updateStatus)
+        if updateStatus == errSecSuccess { return }
+        if updateStatus == errSecInteractionNotAllowed || updateStatus == errSecAuthFailed {
+            _ = SecItemDelete(baseQuery(account: account) as CFDictionary)
+            let retryStatus = SecItemAdd(attributes as CFDictionary, nil)
+            if retryStatus == errSecSuccess { return }
+            throw keychainError("replace", status: retryStatus)
         }
+        throw keychainError("update", status: updateStatus)
     }
 
     public func delete(account: String) throws {

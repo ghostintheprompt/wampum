@@ -137,6 +137,13 @@ import WorkbenchCore
             let stopped=await connection.stop();disconnecting=false;status=stopped ? "Disconnected. Owned MCP transport stopped." : "Disconnected; transport cleanup is still pending. Inspect diagnostics.";record(stopped ? "Disconnected / transport stopped" : "Disconnected / cleanup pending")
         }
     }
+    func disconnectAndWait() async {
+        if connected && !disconnecting { disconnect() }
+        for _ in 0..<40 {
+            if !connected && !disconnecting && !busy { return }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
     func validate(_ call:BrowserCall)throws {
         guard !receiptStorageFailed else{throw WorkbenchError.invalid("Repair receipt storage before sending browser actions.")}
         let fingerprint=BrowserReceipt.hash(Data(call.fingerprint.utf8))

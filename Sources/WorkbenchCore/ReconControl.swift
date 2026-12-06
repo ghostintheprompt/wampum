@@ -349,14 +349,19 @@ public enum ReconControl {
         }
         switch tool {
         case .nmap:
-            let targetOptions: Set<String> = ["-iL", "--inputfile", "-iR", "--exclude", "--excludefile", "--exclude-file", "--resume", "--resume-file", "-D", "--decoy", "-sI", "-b", "--proxies", "--dns-servers"]
+            let targetOptions: Set<String> = [
+                "-iL", "--inputfile", "-iR", "--exclude", "--excludefile", "--exclude-file",
+                "--resume", "--resume-file", "-D", "--decoy", "-sI", "-b", "--proxies", "--dns-servers",
+                "-oN", "-oX", "-oG", "-oS", "-oA", "--stylesheet", "--datadir", "--servicedb", "--versiondb",
+                "--script", "-sC", "--script-args", "--script-args-file"
+            ]
             var expectsValue = false
             for argument in extraArgs {
                 if expectsValue { expectsValue = false; continue }
                 let option = optionName(argument)
-                let attachedTargetOption = ["-iL", "-iR", "-D", "-sI", "-b"].contains { argument.hasPrefix($0) && argument != $0 }
+                let attachedTargetOption = ["-iL", "-iR", "-D", "-sI", "-b", "-oN", "-oX", "-oG", "-oS", "-oA"].contains { argument.hasPrefix($0) && argument != $0 }
                 guard !targetOptions.contains(option), !attachedTargetOption else {
-                    throw WorkbenchError.invalid("Nmap target-list, decoy, relay, and resume options are blocked. Declare one target in the target field.")
+                    throw WorkbenchError.invalid("Nmap target-list, output-file override, NSE script execution, decoy, relay, and resume options are blocked. Declare one target in the target field.")
                 }
                 guard argument.hasPrefix("-") else {
                     throw WorkbenchError.invalid("Nmap extra arguments cannot add positional targets. Declare one target in the target field.")

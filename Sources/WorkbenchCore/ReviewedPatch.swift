@@ -184,4 +184,122 @@ public struct ReviewedPatch: Equatable, Sendable {
             throw WorkbenchError.invalid(detail.isEmpty ? "Git rejected the patch. No project files were changed." : "Git rejected the patch: \(detail)")
         }
     }
+
+    /// Deterministically repairs miscounted `@@ -oldStart,oldCount +newStart,newCount @@` line counts
+    /// frequently emitted by 7B–14B local models while leaving context and changed lines untouched
+    /// so `git apply --check` still verifies exact context against disk.
+    public static func recountHunkHeaders(_ rawDiff: String) -> String {
+        let normalized = rawDiff.replacingOccurrences(of: "\r\n", with: "\n")
+        let hasTrailingNewline = normalized.hasSuffix("\n")
+        var lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if hasTrailingNewline, lines.last == "" { lines.removeLast() }
+
+        let hunkRegex = try? NSRegularExpression(pattern: #"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$"#)
+        var out: [String] = []
+        var idx = 0
+
+        while idx < lines.count {
+            let line = lines[idx]
+            let ns = line as NSString
+            if let regex = hunkRegex,
+               let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
+                let oldStart = ns.substring(with: match.range(at: 1))
+                let newStart = ns.substring(with: match.range(at: 2))
+                let suffix = ns.substring(with: match.range(at: 3))
+                idx += 1
+                var hunkBody: [String] = []
+                var oldCount = 0
+                var newCount = 0
+                while idx < lines.count {
+                    let bodyLine = lines[idx]
+                    if bodyLine.hasPrefix("diff --git ") || bodyLine.hasPrefix("@@ ") || bodyLine.hasPrefix("WAMPUM DELETE FILE: ") {
+                        break
+                    }
+                    if bodyLine.hasPrefix("---") || bodyLine.hasPrefix("+++") {
+                        break
+                    }
+                    if bodyLine.hasPrefix("\\ No newline at end of file") {
+                        hunkBody.append(bodyLine)
+                        idx += 1
+                        continue
+                    }
+                    if bodyLine.hasPrefix("-") {
+                        oldCount += 1
+                    } else if bodyLine.hasPrefix("+") {
+                        newCount += 1
+                    } else if bodyLine.hasPrefix(" ") || bodyLine.isEmpty {
+                        oldCount += 1
+                        newCount += 1
+                        if bodyLine.isEmpty {
+                            hunkBody.append(" ")
+                            idx += 1
+                            continue
+                        }
+                    } else {
+                        break
+                    }
+                    hunkBody.append(bodyLine)
+                    idx += 1
+                }
+                out.append("@@ -\(oldStart),\(oldCount) +\(newStart),\(newCount) @@\(suffix)")
+                out.append(contentsOf: hunkBody)
+            } else {
+                out.append(line)
+                idx += 1
+            }
+        }
+        return out.joined(separator: "\n") + "\n"
+    }
+
+    /// Synthesizes a canonical `diff --git a/<path> b/<path>` unified diff from an existing file
+    /// and a model-proposed replacement body using `git diff --no-index` in a private 0700 scratch directory.
+    public static func synthesizeDiff(path: String, original: String, updated: String) throws -> String {
+        guard !path.isEmpty, !path.hasPrefix("/"), !path.split(separator: "/").contains("..") else {
+            throw WorkbenchError.invalid("Relative project path required to synthesize a diff.")
+        }
+        guard original != updated else {
+            throw WorkbenchError.invalid("The proposed file content is identical to the file on disk.")
+        }
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("wampum-diff-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let origURL = tempRoot.appendingPathComponent("orig")
+        let nextURL = tempRoot.appendingPathComponent("next")
+        let origText = original.hasSuffix("\n") ? original : original + "\n"
+        let nextText = updated.hasSuffix("\n") ? updated : updated + "\n"
+        try Data(origText.utf8).write(to: origURL, options: .atomic)
+        try Data(nextText.utf8).write(to: nextURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: origURL.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: nextURL.path)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = ["git", "diff", "--no-index", "--no-color", "--", origURL.path, nextURL.path]
+        let out = Pipe()
+        proc.standardOutput = out
+        proc.standardError = out
+        try proc.run()
+        let rawData = out.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 1 else {
+            throw WorkbenchError.invalid("Could not synthesize a unified diff for \(path).")
+        }
+        let rawDiff = String(decoding: rawData, as: UTF8.self)
+        var rewritten: [String] = []
+        for line in rawDiff.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+            if line.hasPrefix("diff --git ") {
+                rewritten.append("diff --git a/\(path) b/\(path)")
+            } else if line.hasPrefix("index ") {
+                continue
+            } else if line.hasPrefix("--- ") {
+                rewritten.append("--- a/\(path)")
+            } else if line.hasPrefix("+++ ") {
+                rewritten.append("+++ b/\(path)")
+            } else {
+                rewritten.append(line)
+            }
+        }
+        return rewritten.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+    }
 }

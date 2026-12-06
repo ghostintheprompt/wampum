@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Darwin
 import WorkbenchCore
@@ -683,6 +684,7 @@ do {
         proc.waitUntilExit()
         let outStr = String(decoding: outData, as: UTF8.self)
         t.check(proc.terminationStatus == 0 && outStr.contains("\"WampumMCP\"") && outStr.contains("\"wampum_artex_plan\"") && outStr.contains("\"HDR-CORS\"") && outStr.contains("\"blocked\":true") && outStr.contains("\"allowed\":false") && outStr.contains("6.5"), "WampumMCP stdio server executes all 10 pro tool surfaces")
+        t.check(outStr.contains("\"inputSchema\"") && outStr.contains("\"content\"") && outStr.contains("\"structuredContent\"") && outStr.contains("\"isError\""), "WampumMCP emits MCP 2025-03-26 inputSchema and CallToolResult content envelope")
     } else {
         t.check(false, "WampumMCP binary missing at .build/debug/WampumMCP")
     }
@@ -860,6 +862,163 @@ do {
             "AdversarialGym summarize computes full-cycle win rate")
 } catch {
     t.check(false, "Section 11 threw: \(error)")
+}
+
+// 12. Pressure-Test Hardening: Nmap Output/NSE Gate, Small-Model Diff Synthesis & Hunk Recounting, Persistent FindingAnnotations
+do {
+    let scope = AuthorizedScope(["host.target.test"])
+    let fakeBin = URL(fileURLWithPath: "/usr/bin/true")
+    t.checkThrows(try ReconControl.plan(tool: .nmap, executable: fakeBin, target: "host.target.test", extraArgs: ["-oN", "/tmp/out.txt"], scope: scope), "nmap -oN output override blocked")
+    t.checkThrows(try ReconControl.plan(tool: .nmap, executable: fakeBin, target: "host.target.test", extraArgs: ["--script=vuln"], scope: scope), "nmap --script NSE override blocked")
+    t.checkThrows(try ReconControl.plan(tool: .nmap, executable: fakeBin, target: "host.target.test", extraArgs: ["-sC"], scope: scope), "nmap -sC default NSE override blocked")
+
+    let patchDir = FileManager.default.temporaryDirectory.appendingPathComponent("wampum-patch-verify-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: patchDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: patchDir) }
+
+    let origPy = "def get_item(owner, caller):\n    return {'ok': True}\n"
+    let fixedPy = "def get_item(owner, caller):\n    if owner != caller:\n        return {'ok': False}\n    return {'ok': True}\n"
+    try Data(origPy.utf8).write(to: patchDir.appendingPathComponent("app.py"), options: .atomic)
+    let ws = try Workspace(root: patchDir)
+
+    // 12a. Synthesize canonical unified diff from replacement file in a non-Git folder
+    let synthDiff = try ReviewedPatch.synthesizeDiff(path: "app.py", original: origPy, updated: fixedPy)
+    let synthPatch = try ReviewedPatch(text: synthDiff, workspace: ws)
+    try synthPatch.validate(root: ws.root)
+    t.check(synthPatch.changes.count == 1 && synthPatch.changes[0].path == "app.py", "ReviewedPatch.synthesizeDiff validates cleanly in non-Git directory")
+
+    // 12b. Recount miscounted 9B-model @@ hunk line counts while preserving strict context checks
+    let miscountedDiff = """
+    diff --git a/app.py b/app.py
+    --- a/app.py
+    +++ b/app.py
+    @@ -1,99 +1,99 @@
+     def get_item(owner, caller):
+    +    if owner != caller:
+    +        return {'ok': False}
+         return {'ok': True}
+    """
+    let recounted = ReviewedPatch.recountHunkHeaders(miscountedDiff)
+    t.check(recounted.contains("@@ -1,2 +1,4 @@"), "ReviewedPatch.recountHunkHeaders repairs miscounted hunk line counts")
+    let repairedPatch = try ReviewedPatch(text: recounted, workspace: ws)
+    try repairedPatch.validate(root: ws.root)
+    t.check(repairedPatch.changes.count == 1, "Repaired hunk header passes git apply --check when context matches")
+
+    // 12c. Persistent FindingAnnotations inside SessionStore
+    let sessDir = FileManager.default.temporaryDirectory.appendingPathComponent("wampum-sess-ann-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: sessDir) }
+    let store = try SessionStore(directory: sessDir)
+    var s = Session()
+    s.findingAnnotations = ["CLM-001": FindingAnnotation(factID: "CLM-001", cwe: "CWE-639", cvssVector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N", retestEvidenceID: "ev-retest-1")]
+    try store.save(s)
+    let reloaded = try store.load()
+    t.check(reloaded.findingAnnotations?["CLM-001"]?.cwe == "CWE-639" && reloaded.findingAnnotations?["CLM-001"]?.retestEvidenceID == "ev-retest-1", "SessionStore persists and reloads FindingAnnotation map")
+} catch {
+    t.check(false, "Section 12 threw: \(error)")
+}
+
+// 13. Ed25519 + RFC 6962 Merkle Engagement Attestation, Zero-Dependency Portable Verifier & Ephemeral Closed-Loop Verifier
+do {
+    let attDir = FileManager.default.temporaryDirectory.appendingPathComponent("wampum-att-verify-\(UUID().uuidString)", isDirectory: true)
+    let evSourceDir = attDir.appendingPathComponent("src-ev", isDirectory: true)
+    let bundleDir = attDir.appendingPathComponent("bundle", isDirectory: true)
+    let bundleEvDir = bundleDir.appendingPathComponent("evidence", isDirectory: true)
+    try FileManager.default.createDirectory(at: evSourceDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: bundleEvDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: attDir) }
+
+    let caseID = "ENG-ATTEST-01"
+    let cHash = String(repeating: "c", count: 64)
+    let rawCapture = Data(#"{"status":200,"owner":"alice","amount":4200}"#.utf8)
+    let rawRetest = Data(#"{"status":403,"error":"forbidden"}"#.utf8)
+    let capFile = evSourceDir.appendingPathComponent("bola-capture.json")
+    let retFile = evSourceDir.appendingPathComponent("bola-retest.json")
+    try rawCapture.write(to: capFile)
+    try rawRetest.write(to: retFile)
+
+    var ledger = ResearchEvidence.Ledger(caseID: caseID, contractHash: cHash)
+    let pin1 = try ResearchEvidence.Evidence.pin(id: "ev-cap-1", caseID: caseID, contractHash: cHash, kind: .hostReceipt, path: capFile.path)
+    let pin2 = try ResearchEvidence.Evidence.pin(id: "ev-ret-1", caseID: caseID, contractHash: cHash, kind: .hostReceipt, path: retFile.path)
+    try ledger.addEvidence(pin1)
+    try ledger.addEvidence(pin2)
+
+    let fact = ResearchEvidence.Fact(id: "CLM-001", content: "CWE-639: Cross-tenant invoice read on /api/v1/invoices/101 returned HTTP 200 owner-identical payload.", meaning: .observation, evidenceIDs: ["ev-cap-1"])
+    try ledger.propose(fact)
+    try ledger.recordOperatorReview(.init(factID: fact.id, contentHash: fact.contentHash, evidenceIDs: fact.evidenceIDs, state: .approved, reviewer: "operator"))
+
+    let anns = ["CLM-001": FindingAnnotation(factID: "CLM-001", cwe: "CWE-639", cvssVector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N", retestEvidenceID: "ev-ret-1")]
+    let report = try FindingReport.generate(ledger: ledger, caseID: caseID, contractHash: cHash, program: "Sovereign Assurance Eval", annotations: anns)
+    t.check(report.findings.count == 1 && report.findings[0].remediationStatus == "REMEDIATED_VERIFIED", "FindingReport marks retested claim REMEDIATED_VERIFIED")
+
+    let receipt = ToolReceipt(tool: "bola-sweep", action: "sweep", targets: ["127.0.0.1"], argument: "GET", outcome: .succeeded, detail: "ok")
+    let privKey = Curve25519.Signing.PrivateKey()
+    let signed = try EngagementAttestation.sign(
+        engagementID: caseID,
+        contractSHA256: cHash,
+        report: report,
+        ledger: ledger,
+        receipts: [receipt],
+        modelIdentifier: "qwen3.5:9b",
+        privateKey: privKey
+    )
+    t.check(signed.payload.posture.cloudEgressBytes == 0 && signed.payload.posture.promotedFindings == 1 && signed.payload.posture.verifiedRetests == 1,
+            "AssurancePosture captures 0-byte cloud egress, promoted findings, and verified retests")
+
+    // Write bundle files matching exportEngagementBundle layout
+    try Data(report.markdown.utf8).write(to: bundleDir.appendingPathComponent("report.md"))
+    let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys, .prettyPrinted]
+    try enc.encode(signed).write(to: bundleDir.appendingPathComponent("attestation.sig.json"))
+    let pyURL = bundleDir.appendingPathComponent("verify-bundle.py")
+    try Data(EngagementAttestation.portableVerifierScript.utf8).write(to: pyURL)
+    try FileManager.default.copyItem(at: capFile, to: bundleEvDir.appendingPathComponent("ev-cap-1-bola-capture.json"))
+    try FileManager.default.copyItem(at: retFile, to: bundleEvDir.appendingPathComponent("ev-ret-1-bola-retest.json"))
+
+    let swiftVerify = try EngagementAttestation.verify(signed, bundleDirectory: bundleDir)
+    t.check(swiftVerify.valid && swiftVerify.evidenceVerifiedOnDisk == 2, "CryptoKit EngagementAttestation.verify validates Ed25519 + RFC 6962 Merkle + disk bytes")
+
+    // Run zero-dependency portable Python 3 RFC 8032 + RFC 6962 verifier against the bundle!
+    let pyProc = Process()
+    pyProc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    pyProc.arguments = ["python3", pyURL.path, bundleDir.path]
+    let pyPipe = Pipe(); pyProc.standardOutput = pyPipe; pyProc.standardError = pyPipe
+    try pyProc.run(); pyProc.waitUntilExit()
+    let pyOut = String(decoding: pyPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    t.check(pyProc.terminationStatus == 0 && pyOut.contains("VERIFIED:"), "Portable pure-Python RFC 8032 Ed25519 + RFC 6962 Merkle verifier validates signed bundle")
+
+    // Flip 1 byte in bundled evidence -> BOTH Swift and Python verifiers must reject!
+    var corrupted = rawCapture; corrupted[0] ^= 0xFF
+    try corrupted.write(to: bundleEvDir.appendingPathComponent("ev-cap-1-bola-capture.json"))
+    t.checkThrows(try EngagementAttestation.verify(signed, bundleDirectory: bundleDir), "CryptoKit verifier catches 1-byte evidence tamper")
+
+    let pyTamper = Process()
+    pyTamper.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    pyTamper.arguments = ["python3", pyURL.path, bundleDir.path]
+    pyTamper.standardOutput = FileHandle.nullDevice; pyTamper.standardError = FileHandle.nullDevice
+    try pyTamper.run(); pyTamper.waitUntilExit()
+    t.check(pyTamper.terminationStatus != 0, "Portable Python verifier catches 1-byte evidence tamper")
+
+    // ClosedLoopVerifier: verify staged patch in ephemeral copy without mutating working tree!
+    let wsDir = attDir.appendingPathComponent("live-repo", isDirectory: true)
+    try FileManager.default.createDirectory(at: wsDir, withIntermediateDirectories: true)
+    let buggyCalc = "def allow(owner, caller):\n    return True\n"
+    let fixedCalc = "def allow(owner, caller):\n    return owner == caller\n"
+    let unitTest = "import unittest, auth\nclass T(unittest.TestCase):\n    def test_owner(self):\n        self.assertTrue(auth.allow('a','a'))\n        self.assertFalse(auth.allow('a','b'))\nif __name__ == '__main__': unittest.main()\n"
+    try Data(buggyCalc.utf8).write(to: wsDir.appendingPathComponent("auth.py"))
+    try Data(unitTest.utf8).write(to: wsDir.appendingPathComponent("test_auth.py"))
+    let liveWS = try Workspace(root: wsDir)
+    let diff = try ReviewedPatch.synthesizeDiff(path: "auth.py", original: buggyCalc, updated: fixedCalc)
+    let patch = try ReviewedPatch(text: diff, workspace: liveWS)
+    let clRes = try EngagementAttestation.ClosedLoopVerifier.verifyInEphemeralCopy(
+        workspace: liveWS,
+        patch: patch,
+        checkCommand: "python3 test_auth.py",
+        stagingParent: attDir
+    )
+    let diskStillBuggy = try String(contentsOf: wsDir.appendingPathComponent("auth.py"), encoding: .utf8) == buggyCalc
+    t.check(clRes.passedFunctionalOracle && clRes.arenaDestroyed && diskStillBuggy,
+            "ClosedLoopVerifier passes unit tests in ephemeral copy, destroys staging arena, and leaves live repo untouched")
+} catch {
+    t.check(false, "Section 13 threw: \(error)")
 }
 
 print("WAMPUM UNIFIED VERIFICATION: \(t.passed) passed, \(t.failed) failed.")

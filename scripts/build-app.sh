@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-swift build -c release
+# shellcheck disable=SC2086
+swift build -c release ${WAMPUM_SWIFT_BUILD_FLAGS:-}
 APP="${WAMPUM_APP_OUTPUT:-$PWD/build/Wampum.app}"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Wampum "$APP/Contents/MacOS/Wampum"

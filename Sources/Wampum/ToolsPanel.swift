@@ -13,7 +13,7 @@ private enum ReconSubTab: String, CaseIterable, Identifiable {
 }
 
 private enum AccessSubTab: String, CaseIterable, Identifiable {
-    case tokens = "JWT & Bundles"
+    case tokens = "Tokens, Headers & Bundles"
     case sweeps = "Identity & BOLA"
     case temporal = "Temporal & Detection"
     var id: String { rawValue }
@@ -47,6 +47,15 @@ struct ToolsPanel: View {
     @State private var jwtError: String?
     @State private var bundleInput = ""
     @State private var bundleExposures: [BundleExposureScanner.Exposure] = []
+    @State private var headerURLInput = ""
+    @State private var headerRawInput = ""
+    @State private var headerIsHTTPS = true
+    @State private var newClaimID = ""
+    @State private var newClaimText = ""
+    @State private var selectedEvidenceIDs: Set<String> = []
+    @State private var attachScoringOnApprove = true
+    @State private var retestURL = ""
+    @State private var retestHeaders = ""
     @State private var apMethod = "GET"
     @State private var apURL = ""
     @State private var apHeaders = "Authorization: Bearer TEST-TOKEN"
@@ -571,15 +580,70 @@ struct ToolsPanel: View {
                             StatusPill(text: "\(bundleExposures.count) match(es)", tone: .warn)
                         }
                     }
-                    ForEach(bundleExposures) { exp in
-                        HStack(spacing: 8) {
-                            StatusPill(text: "\(exp.severity) · \(exp.cwe)", tone: exp.severity == "HIGH" ? .danger : .warn)
-                            Text("\(exp.ruleID): \(exp.redactedMatch)")
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .textSelection(.enabled)
+                        ForEach(bundleExposures) { exp in
+                            HStack(spacing: 8) {
+                                StatusPill(text: "\(exp.severity) · \(exp.cwe)", tone: exp.severity == "HIGH" ? .danger : .warn)
+                                Text("\(exp.ruleID): \(exp.redactedMatch)")
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .textSelection(.enabled)
+                            }
                         }
                     }
-                }
+
+                    WorkbenchCard(
+                        "HTTP Security Header, CORS & Cookie Auditor",
+                        subtitle: "Audits CSP, HSTS, X-Content-Type-Options, wildcard+credentialed CORS, cookie flags, and server banners (offline paste or scoped fetch)",
+                        icon: "network.badge.shield.half.filled"
+                    ) {
+                        HStack(spacing: 8) {
+                            TextField("https://api.target.test/ (scoped fetch + hostReceipt pin)", text: $headerURLInput)
+                                .font(.system(size: 12, design: .monospaced))
+                                .textFieldStyle(.roundedBorder)
+                            Button("Fetch & Audit URL") {
+                                model.fetchAndAuditHeaders(urlString: headerURLInput)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.replayBusy || model.busy || headerURLInput.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
+                        }
+
+                        DarkTextEditor(
+                            text: $headerRawInput,
+                            placeholder: "Or paste raw HTTP response headers offline:\nHTTP/1.1 200 OK\nAccess-Control-Allow-Origin: *\nAccess-Control-Allow-Credentials: true\nSet-Cookie: sid=abc; Path=/",
+                            minHeight: 74
+                        )
+
+                        HStack(spacing: 10) {
+                            Toggle("Treat pasted headers as HTTPS", isOn: $headerIsHTTPS)
+                                .font(.system(size: 12))
+                            Button("Audit Pasted Headers") {
+                                model.auditRawHTTPHeaders(headerRawInput, isHTTPS: headerIsHTTPS)
+                            }
+                            .disabled(headerRawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            if !model.headerAuditObservations.isEmpty {
+                                StatusPill(text: "\(model.headerAuditObservations.count) observation(s)", tone: .warn)
+                            }
+                        }
+
+                        if !model.headerAuditStatus.isEmpty {
+                            Text(model.headerAuditStatus)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(WampumPalette.textSecondary)
+                                .textSelection(.enabled)
+                        }
+
+                        ForEach(model.headerAuditObservations) { obs in
+                            HStack(alignment: .top, spacing: 8) {
+                                StatusPill(
+                                    text: "\(obs.severity.uppercased()) · \(obs.cwe)",
+                                    tone: obs.severity == "High" ? .danger : (obs.severity == "Medium" ? .warn : .info)
+                                )
+                                Text("\(obs.code): \(obs.detail)")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(WampumPalette.textPrimary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
 
             case .sweeps:
                 WorkbenchCard(
@@ -992,8 +1056,32 @@ struct ToolsPanel: View {
     // MARK: - 6. Findings Workspace
 
     private var findingsWorkspace: some View {
-        let facts = model.session.researchCase?.ledger.facts ?? []
+        let ledger = model.session.researchCase?.ledger
+        let evidenceItems = ledger?.evidence ?? []
+        let facts = ledger?.facts ?? []
+        let liveDraftGate = newClaimText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : FindingGate.review(newClaimText)
+        let posture = model.currentAssurancePosture()
+
         return VStack(alignment: .leading, spacing: 14) {
+            if let p = posture {
+                WorkbenchCard(
+                    "Sovereign Assurance Posture",
+                    subtitle: "Cryptographically bound telemetry exported inside Ed25519 + RFC 6962 Merkle attestation bundles",
+                    icon: "lock.shield.fill",
+                    trailing: {
+                        StatusPill(text: model.signingKeyFingerprint, tone: .info, icon: "key.fill")
+                    }
+                ) {
+                    HStack(spacing: 8) {
+                        StatusPill(text: "Cloud Egress: \(p.cloudEgressBytes) B", tone: .ok)
+                        StatusPill(text: "Scoped Runs: \(p.scopedExecutions)", tone: .neutral)
+                        StatusPill(text: "Host Receipts: \(p.verifiedHostReceipts)", tone: p.verifiedHostReceipts > 0 ? .ok : .neutral)
+                        StatusPill(text: "Promoted: \(p.promotedFindings)", tone: p.promotedFindings > 0 ? .ok : .neutral)
+                        StatusPill(text: "Verified Retests: \(p.verifiedRetests)", tone: p.verifiedRetests > 0 ? .ok : .neutral)
+                        Spacer()
+                    }
+                }
+            }
             if let gate = model.findingGate, !gate.issues.isEmpty {
                 WorkbenchCard("FindingGate Claim Lint", icon: "exclamationmark.shield") {
                     Text(gate.issues.map(\.message).joined(separator: " · "))
@@ -1002,17 +1090,147 @@ struct ToolsPanel: View {
                 }
             }
 
-            WorkbenchCard("Case Ledger Claims (\(facts.count))", subtitle: "Requires approved claim + pinned hostReceipt evidence to promote as a verified Finding", icon: "checkmark.shield") {
+            WorkbenchCard(
+                "Promote Pinned Evidence to Approved Claim (\(evidenceItems.count) Pinned)",
+                subtitle: "Select SHA-256-pinned host receipts captured by Wampum tools, verify claim phrasing against FindingGate, and record an operator approval.",
+                icon: "plus.viewfinder",
+                trailing: {
+                    if let g = liveDraftGate {
+                        StatusPill(
+                            text: g.blocked ? "FindingGate Blocked" : (g.issues.isEmpty ? "FindingGate Clean" : "FindingGate Warning"),
+                            tone: g.blocked ? .danger : (g.issues.isEmpty ? .ok : .warn)
+                        )
+                    }
+                }
+            ) {
+                if evidenceItems.isEmpty {
+                    Text("No pinned evidence in this case yet. Run an Access sweep, Fetch & Audit URL headers, or click 'Pin as Host Evidence' on any Engagement Receipt in the right drawer.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(WampumPalette.textSecondary)
+                } else {
+                    HStack {
+                        Text("Select Backing Evidence (\(selectedEvidenceIDs.count) selected)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(WampumPalette.textMuted)
+                        Spacer()
+                        Button("Select All Host Receipts") {
+                            selectedEvidenceIDs = Set(evidenceItems.filter { $0.kind == .hostReceipt }.map(\.id))
+                        }
+                        .controlSize(.mini)
+                        if !selectedEvidenceIDs.isEmpty {
+                            Button("Clear") { selectedEvidenceIDs.removeAll() }
+                                .controlSize(.mini)
+                        }
+                    }
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(evidenceItems, id: \.id) { ev in
+                                let isSelected = selectedEvidenceIDs.contains(ev.id)
+                                Button {
+                                    if isSelected { selectedEvidenceIDs.remove(ev.id) }
+                                    else { selectedEvidenceIDs.insert(ev.id) }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                                            .foregroundStyle(isSelected ? WampumPalette.accent : WampumPalette.textMuted)
+                                        Text(ev.id)
+                                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(WampumPalette.textPrimary)
+                                        StatusPill(
+                                            text: ev.kind.rawValue,
+                                            tone: ev.kind == .hostReceipt ? .ok : .neutral
+                                        )
+                                        Text(URL(fileURLWithPath: ev.path).lastPathComponent + " · " + String(ev.sha256.prefix(12)) + "…")
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundStyle(WampumPalette.textSecondary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(isSelected ? WampumPalette.elevated : WampumPalette.input)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 140)
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Claim ID (blank = auto CLM-001)", text: $newClaimID)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 210)
+                    Toggle("Attach CWE & CVSS below on approve", isOn: $attachScoringOnApprove)
+                        .font(.system(size: 12))
+                }
+
+                DarkTextEditor(
+                    text: $newClaimText,
+                    placeholder: "Factual security claim citing CWE taxonomy (e.g. CWE-639: Authenticated user 'bob' read 'alice' invoice inv-100 with HTTP 200 owner-identical payload).",
+                    minHeight: 64
+                )
+
+                if let g = liveDraftGate, !g.issues.isEmpty {
+                    Text(g.issues.map { "[\($0.level.rawValue.uppercased())] \($0.message)" }.joined(separator: "  ·  "))
+                        .font(.system(size: 11))
+                        .foregroundStyle(g.blocked ? WampumPalette.crimson : WampumPalette.amber)
+                        .textSelection(.enabled)
+                }
+
+                HStack {
+                    Button("Approve & Promote Claim") {
+                        do {
+                            try model.proposeAndApproveClaim(
+                                id: newClaimID,
+                                statement: newClaimText,
+                                evidenceIDs: Array(selectedEvidenceIDs).sorted(),
+                                cwe: attachScoringOnApprove ? annotationCWE : "",
+                                cvssVector: attachScoringOnApprove ? annotationCVSS : "",
+                                retestEvidenceID: attachScoringOnApprove ? annotationRetestID : ""
+                            )
+                            selectedFactID = model.session.researchCase?.ledger.facts.last?.id ?? selectedFactID
+                            newClaimID = ""
+                            newClaimText = ""
+                        } catch {
+                            model.error = error.localizedDescription
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.session.researchCase == nil || selectedEvidenceIDs.isEmpty || newClaimText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (liveDraftGate?.blocked == true))
+
+                    Spacer()
+                }
+            }
+
+            WorkbenchCard("Case Ledger Claims (\(facts.count))", subtitle: "Requires approved claim + disk-verified hostReceipt evidence to promote as a Finding", icon: "checkmark.shield") {
                 if facts.isEmpty {
-                    Text("No approved claims in the active case ledger yet.")
+                    Text("No claims recorded in the active case ledger yet.")
                         .font(.system(size: 12))
                         .foregroundStyle(WampumPalette.textSecondary)
                 } else {
                     ForEach(facts, id: \.id) { fact in
+                        let factState = try? ledger?.state(of: fact.id)
+                        let ann = model.findingAnnotations[fact.id]
                         HStack(alignment: .center, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(fact.id)
-                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(fact.id)
+                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    StatusPill(
+                                        text: factState?.rawValue ?? "unknown",
+                                        tone: factState == .approved ? .ok : (factState == .revoked || factState == .rejected ? .danger : .warn)
+                                    )
+                                    Text("\(fact.evidenceIDs.count) receipt(s)")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(WampumPalette.textMuted)
+                                    if let ann {
+                                        StatusPill(text: ann.cwe, tone: .info)
+                                    }
+                                }
                                 Text(fact.content)
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(WampumPalette.textSecondary)
@@ -1024,6 +1242,12 @@ struct ToolsPanel: View {
                                 model.verifyFinding(factID: fact.id)
                             }
                             .controlSize(.small)
+                            if factState == .approved {
+                                Button("Revoke", role: .destructive) {
+                                    model.revokeApprovedClaim(factID: fact.id)
+                                }
+                                .controlSize(.small)
+                            }
                         }
                         .padding(8)
                         .background(WampumPalette.input)
@@ -1066,6 +1290,7 @@ struct ToolsPanel: View {
                                     cvssVector: calc.vector,
                                     retestEvidenceID: annotationRetestID.isEmpty ? nil : annotationRetestID
                                 )
+                                model.persist()
                             }
                         } catch {
                             cvssPreview = error.localizedDescription
@@ -1080,9 +1305,36 @@ struct ToolsPanel: View {
                             .textSelection(.enabled)
                     }
                 }
+
+                Divider()
+                HStack(spacing: 8) {
+                    TextField("Scoped Retest URL (e.g. http://127.0.0.1:8080/api/v1/invoices/101)", text: $retestURL)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Auth Header (e.g. X-Api-User: tenant-b)", text: $retestHeaders)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 240)
+                    if model.playtestPort > 0 {
+                        Button("Lab Preset") {
+                            if selectedFactID.isEmpty, let firstID = facts.first?.id { selectedFactID = firstID }
+                            retestURL = "http://127.0.0.1:\(String(model.playtestPort))/api/v1/invoices/101"
+                            retestHeaders = "X-Api-User: tenant-b"
+                        }
+                        .controlSize(.small)
+                    }
+                    Button("Run Retest & Pair") {
+                        model.runRemediationRetestProbe(
+                            factID: selectedFactID,
+                            urlString: retestURL,
+                            headers: parseHeaders(retestHeaders)
+                        )
+                    }
+                    .disabled(model.replayBusy || model.busy || selectedFactID.isEmpty || retestURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
 
-            WorkbenchCard("Deliverable Export (Markdown, Evidence Bundle & OASIS SARIF 2.1.0)", icon: "doc.zipper") {
+            WorkbenchCard("Signed Deliverable Export (Ed25519 + RFC 6962 Merkle + OASIS SARIF 2.1.0)", icon: "doc.zipper") {
                 HStack(spacing: 8) {
                     TextField("Engagement / Program Name", text: $reportProgram)
                         .textFieldStyle(.roundedBorder)
@@ -1110,6 +1362,18 @@ struct ToolsPanel: View {
                         if p.runModal() == .OK, let u = p.url { model.exportEngagementBundle(to: u) }
                     }
                     .disabled(model.session.researchCase == nil)
+
+                    Button("Verify Signed Bundle…") {
+                        let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false; p.prompt = "Verify Bundle"
+                        if p.runModal() == .OK, let u = p.url { model.verifyBundleSignature(at: u) }
+                    }
+                }
+
+                if !model.attestationStatus.isEmpty {
+                    Text(model.attestationStatus)
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(model.attestationStatus.hasPrefix("VERIFIED") ? WampumPalette.emerald : WampumPalette.crimson)
+                        .textSelection(.enabled)
                 }
 
                 if !model.reportStatus.isEmpty {

@@ -86,8 +86,12 @@ private struct BuildContextManifest {
     @Published var gitReviewSnapshot: GitReviewSnapshot?
     @Published var gitReviewNotice = "Git status has not been captured."
     @Published var gitReviewBusy = false
-    private var pendingPatch: ReviewedPatch?
-    private var pendingPatchRoot = ""
+    var pendingPatch: ReviewedPatch?
+    var pendingPatchRoot = ""
+    @Published var ephemeralCheckCommand = "python3 -m unittest"
+    @Published var ephemeralPatchStatus = ""
+    @Published var ephemeralPatchPassed: Bool? = nil
+    @Published var attestationStatus = ""
     private var gitReviewTask: Task<Void, Never>?
     private var buildContextDocuments: [EditorDocument]?
     @Published var showDocumentReview=false
@@ -140,6 +144,8 @@ private struct BuildContextManifest {
     @Published var playtestPort=0
     @Published var playtestPatched=false
     @Published var findingAnnotations:[String:FindingAnnotation]=[:]
+    @Published var headerAuditObservations:[PassiveHTTPHeaderAuditor.Observation]=[]
+    @Published var headerAuditStatus=""
     @Published var recentProjects:[String]=[]
     @Published var showClearHistoryConfirmation=false
     @Published var showReadinessSheet=false
@@ -266,6 +272,7 @@ private struct BuildContextManifest {
                 try? ScenarioStore(directory: directory).saveGeneral(fresh)
             } else {
                 session = saved
+                findingAnnotations = saved.findingAnnotations ?? [:]
                 refreshFiles()
             }
         }
@@ -274,7 +281,8 @@ private struct BuildContextManifest {
             catch { persistenceBlocked=true }
             self.error = "Session could not be restored. A recovery copy was attempted; automatic writes are blocked if it failed."
         }
-        if !persistenceBlocked {
+        let shouldHydrateOnInit = !startCleanOnLaunch || session.researchCase != nil || session.lab != nil || !session.project.isEmpty
+        if !persistenceBlocked && shouldHydrateOnInit {
             var loaded = session
             do {
                 let legacyCredentials = try hydrateSweepCredentials(in: &loaded)
@@ -321,6 +329,7 @@ private struct BuildContextManifest {
     var workspace: Workspace? { try? Workspace(root:URL(fileURLWithPath:session.project)) }
     var dirty: Bool { !session.file.isEmpty && session.draft != session.original }
     func persist() { guard !persistenceBlocked else { return };do {
+        session.findingAnnotations = findingAnnotations.isEmpty ? nil : findingAnnotations
         try persistCurrentSweepCredentials(in: &session)
         if session.lab != nil {
             try ScenarioStore(directory:store.directory).save(session)
@@ -389,12 +398,17 @@ private struct BuildContextManifest {
     }
 
     private func persistCurrentSweepCredentials(in value: inout Session) throws {
-        if !loadedSweepCredentialAccounts.contains(sweepCredentialAccount(for: value)) {
-            _ = try hydrateSweepCredentials(in: &value)
-        }
-
         let account = sweepCredentialAccount(for: value)
         let current = sweepCredentials(in: value)
+        let isUnscopedBlank = value.researchCase == nil && value.lab == nil && value.project.isEmpty
+        if !loadedSweepCredentialAccounts.contains(account) {
+            if isUnscopedBlank && !current.hasValues {
+                cachedSweepCredentials[account] = SweepCredentialSecrets()
+                loadedSweepCredentialAccounts.insert(account)
+                return
+            }
+            _ = try hydrateSweepCredentials(in: &value)
+        }
         let previous = cachedSweepCredentials[account] ?? SweepCredentialSecrets()
         guard current != previous else { return }
 
@@ -1280,22 +1294,42 @@ private struct BuildContextManifest {
             let enc=JSONEncoder();enc.outputFormatting=[.sortedKeys,.prettyPrinted];enc.dateEncodingStrategy = .iso8601
             try enc.encode(report).write(to:bundle.appendingPathComponent("report.json"),options:[.atomic])
 
-            // Copy each verified receipt file so the bundle is self-contained, keeping the hash.
             let evidenceIndex=Dictionary(state.ledger.evidence.map{($0.id,$0)},uniquingKeysWith:{a,_ in a})
             let evDir=bundle.appendingPathComponent("evidence")
-            if !report.findings.isEmpty{try FileManager.default.createDirectory(at:evDir,withIntermediateDirectories:true)}
-            for f in report.findings{ for r in f.receipts{ if let ev=evidenceIndex[r.id]{
-                let dest=evDir.appendingPathComponent("\(r.id)-\(r.file)")
+            if !state.ledger.evidence.isEmpty{try FileManager.default.createDirectory(at:evDir,withIntermediateDirectories:true)}
+            for (_, ev) in evidenceIndex {
+                let dest=evDir.appendingPathComponent("\(ev.id)-"+URL(fileURLWithPath:ev.path).lastPathComponent)
                 try? FileManager.default.copyItem(atPath:ev.path,toPath:dest.path)
-            }}}
+            }
 
-            // Prove the export by reading the markdown back and hashing the actual bytes written.
-            let readBack=try Data(contentsOf:mdURL)
+            // Sign Ed25519 + RFC 6962 Merkle attestation and embed zero-dependency verifier
+            let caseReceipts=toolReceipts.filter{$0.engagement==state.contract.id}
+            let signingKey=try EngagementAttestation.loadOrCreateSigningKey(stateDirectory:store.directory)
+            let signed=try EngagementAttestation.sign(
+                engagementID:state.contract.id,
+                contractSHA256:hash,
+                report:report,
+                ledger:state.ledger,
+                receipts:caseReceipts,
+                networkEvents:networkEvents,
+                modelIdentifier:session.model,
+                privateKey:signingKey
+            )
+            let attURL=bundle.appendingPathComponent("attestation.sig.json")
+            try enc.encode(signed).write(to:attURL,options:[.atomic])
+            try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:attURL.path)
+            let verifierURL=bundle.appendingPathComponent("verify-bundle.py")
+            try Data(EngagementAttestation.portableVerifierScript.utf8).write(to:verifierURL,options:[.atomic])
+            try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:verifierURL.path)
+            let verified=try EngagementAttestation.verify(signed,bundleDirectory:bundle)
+
+            // Prove the export by reading the signed attestation back and hashing the actual bytes written.
+            let readBack=try Data(contentsOf:attURL)
             let digest=ToolReceipt.hash(readBack)
-            var receipt=ToolReceipt(tool:"report",action:"export",targets:[state.contract.id],argument:bundle.lastPathComponent,outcome:.succeeded,detail:"Exported \(report.findings.count) finding(s) to \(bundle.path). Report bytes read back and hashed.")
+            var receipt=ToolReceipt(tool:"report",action:"export-attested",targets:[state.contract.id],argument:bundle.lastPathComponent,outcome:.succeeded,detail:"Exported \(report.findings.count) finding(s) to \(bundle.path). \(verified.detail)")
             receipt.resultSHA256=digest
             recordToolReceipt(receipt)
-            reportStatus="Exported to \(bundle.lastPathComponent): \(report.findings.count) finding(s), \(report.excluded.count) excluded. Report readback hashed into a receipt."
+            reportStatus="Exported signed bundle \(bundle.lastPathComponent) (\(verified.keyFingerprint)): \(report.findings.count) finding(s), \(verified.evidenceVerifiedOnDisk) receipt(s) Merkle-verified."
         }catch{reportStatus="Export failed.";self.error=error.localizedDescription}
     }
 
@@ -1354,18 +1388,38 @@ private struct BuildContextManifest {
                     try? FileManager.default.copyItem(atPath:ev.path,toPath:dest.path)
                 }
 
+                // Sign Ed25519 + RFC 6962 Merkle attestation and embed zero-dependency verifier
+                let signingKey=try EngagementAttestation.loadOrCreateSigningKey(stateDirectory:store.directory)
+                let signed=try EngagementAttestation.sign(
+                    engagementID:state.contract.id,
+                    contractSHA256:hash,
+                    report:report,
+                    ledger:state.ledger,
+                    receipts:receipts,
+                    networkEvents:events,
+                    modelIdentifier:session.model,
+                    privateKey:signingKey
+                )
+                try writeFile("attestation.sig.json",try enc.encode(signed))
+                let verifierURL=bundle.appendingPathComponent("verify-bundle.py")
+                let verifierData=Data(EngagementAttestation.portableVerifierScript.utf8)
+                try verifierData.write(to:verifierURL,options:[.atomic])
+                try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:verifierURL.path)
+                manifest.append(["file":"verify-bundle.py","sha256":ToolReceipt.hash(verifierData),"bytes":String(verifierData.count)])
+                let verified=try EngagementAttestation.verify(signed,bundleDirectory:bundle)
+
                 // Manifest last, then prove the export by reading it back and hashing it.
                 let manifestURL=bundle.appendingPathComponent("manifest.json")
-                let manifestPayload:[String:Any]=["engagement":state.contract.id,"generated":stamp,"files":manifest,
+                let manifestPayload:[String:Any]=["engagement":state.contract.id,"generated":stamp,"keyFingerprint":verified.keyFingerprint,"evidenceMerkleRoot":signed.payload.evidenceMerkleRoot,"files":manifest,
                     "counts":["findings":report.findings.count,"evidence":state.ledger.evidence.count,"receipts":receipts.count,"networkEvents":events.count]]
                 let manifestJSON=try JSONSerialization.data(withJSONObject:manifestPayload,options:[.sortedKeys,.prettyPrinted])
                 try manifestJSON.write(to:manifestURL,options:[.atomic]);try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:manifestURL.path)
 
                 let readBack=try Data(contentsOf:manifestURL)
-                var r=ToolReceipt(tool:"engagement",action:"export",targets:[state.contract.id],argument:bundle.lastPathComponent,outcome:.succeeded,detail:"Exported engagement \(state.contract.id): \(report.findings.count) finding(s), \(state.ledger.evidence.count) evidence item(s), \(receipts.count) receipt(s), \(events.count) in-scope network event(s). Manifest read back and hashed.")
+                var r=ToolReceipt(tool:"engagement",action:"export-attested",targets:[state.contract.id],argument:bundle.lastPathComponent,outcome:.succeeded,detail:"Exported signed engagement \(state.contract.id) (\(verified.keyFingerprint)): \(report.findings.count) finding(s), \(verified.evidenceVerifiedOnDisk) Merkle-verified evidence file(s), \(receipts.count) receipt(s).")
                 r.resultSHA256=ToolReceipt.hash(readBack)
                 recordToolReceipt(r)
-                reportStatus="Engagement exported to \(bundle.lastPathComponent): report + ledger + \(receipts.count) receipt(s) + \(state.ledger.evidence.count) evidence file(s) + \(events.count) in-scope network event(s), manifest hashed into a receipt."
+                reportStatus="Signed archive exported to \(bundle.lastPathComponent) (\(verified.keyFingerprint) · Merkle \(String(signed.payload.evidenceMerkleRoot.prefix(12)))…)."
             }catch{reportStatus="Engagement export failed.";self.error=error.localizedDescription}
         }
     }
@@ -3007,13 +3061,35 @@ private struct BuildContextManifest {
         var lines = response.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines)
         if lines.first?.hasPrefix("```") == true { lines.removeFirst() }
         if lines.last?.hasPrefix("```") == true { lines.removeLast() }
-        let candidate = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard candidate.contains("diff --git ") || candidate.contains("WAMPUM DELETE FILE: ") else {
-            error = "The reply has no unified diff or WAMPUM DELETE FILE operation."; return
+        var candidate = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Small-model ergonomic bridge: if the reply contains a fenced replacement file (and an editor file is open)
+        // instead of a raw unified diff, deterministically synthesize the canonical unified diff on the host!
+        if !candidate.contains("diff --git ") && !candidate.contains("WAMPUM DELETE FILE: ") {
+            if !session.file.isEmpty,
+               let fenced = MarkdownArtifact.replacement(in: response) ?? (response.contains("```") ? candidate : nil),
+               let currentDisk = try? workspace.read(session.file),
+               let synthesized = try? ReviewedPatch.synthesizeDiff(path: session.file, original: currentDisk, updated: fenced) {
+                candidate = synthesized
+            } else {
+                error = "The reply has no unified diff or WAMPUM DELETE FILE operation (open a target file to synthesize a diff from a fenced code block)."
+                return
+            }
         }
+
         do {
-            let patch = try ReviewedPatch(text: candidate, workspace: workspace)
-            try patch.validate(root: workspace.root)
+            let patch: ReviewedPatch
+            do {
+                let initial = try ReviewedPatch(text: candidate, workspace: workspace)
+                try initial.validate(root: workspace.root)
+                patch = initial
+            } catch {
+                // Retry once after deterministically recounting @@ hunk line counts (fixes 7B-14B model line-count drift)
+                let recounted = ReviewedPatch.recountHunkHeaders(candidate)
+                let repaired = try ReviewedPatch(text: recounted, workspace: workspace)
+                try repaired.validate(root: workspace.root)
+                patch = repaired
+            }
             pendingPatch = patch
             pendingPatchRoot = workspace.root.path
             patchPreview = patch.text
@@ -3063,6 +3139,7 @@ private struct BuildContextManifest {
         gitReviewNotice = "Git status has not been captured."
         patchReviewSection = "proposed"
         gitReviewDiffKind = "unstaged"
+        ephemeralPatchStatus = ""; ephemeralPatchPassed = nil
         pendingPatch = nil; pendingPatchRoot = ""; patchPreview = ""; patchPaths = []; showPatchReview = false
     }
     func applyReviewedPatch() {

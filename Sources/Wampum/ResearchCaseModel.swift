@@ -28,10 +28,11 @@ extension WorkbenchModel {
         var target = session
         target.researchCase = state; target.messages = []; target.notes = ""; target.scope = ""; target.prompt = ""
         target.images = []; target.documentJob = nil; target.documentCommand = nil
-        target.browserGoal = nil; target.browserURL = nil
+        target.browserGoal = nil; target.browserURL = nil; target.findingAnnotations = nil
         if let lab = target.lab { target.lab = LabMemory(id: lab.id, title: lab.title, mode: lab.mode) }
         try saveEditorSession(target)
-        session = target; includeEditor = true; command = ""; output = "No check run yet for this case."
+        session = target; findingAnnotations = [:]; findingReport = nil; findingVerdict = nil
+        includeEditor = true; command = ""; output = "No check run yet for this case."
         browser.goal = ""; browser.cancelPlan(); controller.prepared = false; controller.handoff = ""
         cancelRequestReview()
     }

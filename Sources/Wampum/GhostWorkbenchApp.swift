@@ -1510,6 +1510,25 @@ struct WorkbenchView: View {
                 }
             }
 
+            WorkbenchCard("Ephemeral Functional Pre-Test", subtitle: "Clones project to an isolated 0700 arena and runs tests before touching your working tree", icon: "checkmark.seal") {
+                HStack(spacing: 8) {
+                    TextField("python3 -m unittest  or  swift test", text: $model.ephemeralCheckCommand)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                    Button("Verify in Ephemeral Copy", action: model.verifyPendingPatchInEphemeralCopy)
+                        .disabled(model.ephemeralCheckCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if let passed = model.ephemeralPatchPassed {
+                        StatusPill(text: passed ? "Oracle Passed" : "Oracle Failed", tone: passed ? .ok : .danger)
+                    }
+                }
+                if !model.ephemeralPatchStatus.isEmpty {
+                    Text(model.ephemeralPatchStatus)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(model.ephemeralPatchPassed == true ? WampumPalette.emerald : WampumPalette.textSecondary)
+                        .textSelection(.enabled)
+                }
+            }
+
             HStack {
                 Button("Cancel", action: model.cancelPatchReview)
                 Spacer()
@@ -1960,12 +1979,12 @@ struct NewEngagementSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Authorized Hosts, Wildcards, or CIDRs (one per line or comma-separated)")
+                    Text("Authorized Hosts, URLs, Wildcards, or CIDRs (one per line or comma-separated)")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(WampumPalette.textMuted)
                     DarkTextEditor(
                         text: $scopeLines,
-                        placeholder: "*.staging.client.test\napi.client.test\n10.20.0.0/24",
+                        placeholder: "*.staging.client.test\nhttps://api.client.test:8443\n10.20.0.0/24",
                         minHeight: 86
                     )
                 }
@@ -2010,19 +2029,24 @@ struct NewEngagementSheet: View {
                 Button("Cancel") { dismiss() }
                 Spacer()
                 Button("Create Engagement") {
-                    do {
-                        try model.createEngagementContract(
-                            id: engagementID,
-                            objective: objective,
-                            scopeLines: scopeLines,
-                            portsText: portsText,
-                            excludedPathsText: excludedPaths,
-                            wirelessLines: wirelessLines
-                        )
-                        validationError = nil
-                        dismiss()
-                    } catch {
-                        validationError = error.localizedDescription
+                    Task { @MainActor in
+                        do {
+                            if model.browser.connected || model.browser.disconnecting {
+                                await model.browser.disconnectAndWait()
+                            }
+                            try model.createEngagementContract(
+                                id: engagementID,
+                                objective: objective,
+                                scopeLines: scopeLines,
+                                portsText: portsText,
+                                excludedPathsText: excludedPaths,
+                                wirelessLines: wirelessLines
+                            )
+                            validationError = nil
+                            dismiss()
+                        } catch {
+                            validationError = error.localizedDescription
+                        }
                     }
                 }
                 .buttonStyle(.borderedProminent)

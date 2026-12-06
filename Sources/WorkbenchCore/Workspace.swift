@@ -102,6 +102,7 @@ public struct Session: Codable {
     public var sweepURL: String? = nil
     public var sweepIDs: String? = nil
     public var sweepIdentities: String? = nil
+    public var findingAnnotations: [String: FindingAnnotation]? = nil
     public init() {}
 }
 public struct SessionStore {

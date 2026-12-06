@@ -23,6 +23,7 @@ public struct ReplayResult: Sendable {
     public let identity: String
     public let authorized: Bool
     public let status: Int
+    public let headers: [String: String]
     public let body: Data
     public let bodySHA256: String
     public var observation: ResponseObservation {
@@ -84,7 +85,11 @@ public actor RequestReplayer {
         guard data.count <= maxBody else { throw WorkbenchError.invalid("Response body exceeds the capture limit (\(maxBody) bytes); raise it deliberately.") }
         try? await guardrail.record(component: "Request replayer", destination: destination, decision: "REPLAY_RESPONSE", detail: "HTTP \(http.statusCode) as \(identity.label); redirects not followed")
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        var flatHeaders: [String: String] = [:]
+        for (k, v) in http.allHeaderFields {
+            flatHeaders[String(describing: k)] = String(describing: v)
+        }
         return ReplayResult(identity: identity.label, authorized: identity.authorized, status: http.statusCode,
-                            body: data, bodySHA256: digest)
+                            headers: flatHeaders, body: data, bodySHA256: digest)
     }
 }
