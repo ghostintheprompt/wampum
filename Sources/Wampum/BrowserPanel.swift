@@ -2,109 +2,371 @@ import SwiftUI
 import AppKit
 import WorkbenchCore
 
-struct BrowserPanel:View {
-    @ObservedObject var model:WorkbenchModel
-    @ObservedObject var browser:BrowserModel
-    var onOpenChat:(()->Void)?
-    @State private var inspector="Actions"
-    @State private var showReset=false
-    init(model:WorkbenchModel,onOpenChat:(()->Void)?=nil){self.model=model;self.browser=model.browser;self.onOpenChat=onOpenChat}
-    var body:some View {
-        VStack(alignment:.leading,spacing:8) {
-            HStack {
-                Text("PLAYWRIGHT / CONTROLLED PAGE").font(.system(size:12,weight:.bold,design:.monospaced))
-                Spacer()
-                Text(browser.connected ? "CONNECTED":"DISCONNECTED").font(.caption).foregroundStyle(browser.connected ? .green:.secondary)
-                if browser.busy || browser.capturing {ProgressView().controlSize(.small);Button("Stop",action:browser.stop)}
-            }
-            HStack {
-                Text(model.session.lab?.id ?? "GENERAL").font(.caption).foregroundStyle(.secondary)
-                Picker("Model",selection:$model.session.model){Text("Choose installed model").tag("");ForEach(model.models){m in Text(m.name).tag(m.name)}}.labelsHidden().frame(maxWidth:480)
-                Button("Discover",action:model.discover).disabled(browser.busy)
-                Text(model.capabilities.joined(separator:" / ")).font(.caption2).foregroundStyle(.secondary)
-                Spacer()
-            }
-            HStack {
-                TextField("Page URL",text:$browser.address).textFieldStyle(.roundedBorder)
-                Button("Go",action:browser.navigate).disabled(!browser.connected || browser.busy || browser.capturing)
-                Button("Browser Check",action:browser.loadSelfCheck).disabled(!browser.connected || browser.busy || browser.capturing)
-                if browser.connected {Button("Disconnect",action:browser.disconnect)}
-                else {Button("Connect"){browser.requestConnect(scenario:model.session.lab?.id,authorizedScope:AuthorizedScope(model.session.researchCase?.contract.authorizedScope ?? []),contractHash:try? model.session.researchCase?.contract.digest())}.disabled(browser.busy || browser.disconnecting)}
-            }
-            if !browser.connected {
-                Toggle("Local browser connections only",isOn:$browser.localOnly).disabled(browser.busy)
-                Toggle("Also show a separate Chrome window",isOn:$browser.showChromeWindow).disabled(browser.busy)
-                Text("Uses a separate Chrome session. External mode can contact websites and their third parties. Your existing Chrome tabs and profile are not attached. Browser requests do not inherit the proxy or content masking settings.").font(.caption2).foregroundStyle(.secondary)
-                DisclosureGroup("Connection setup / troubleshooting") {
-                    TextField("Node executable",text:$browser.nodePath).textFieldStyle(.roundedBorder)
-                    TextField("Installed @playwright/mcp/cli.js",text:$browser.serverPath).textFieldStyle(.roundedBorder)
-                    Button("Detect Installed Server",action:browser.detect)
-                    Text("Uses installed packages only. No automatic download, sign-in, or browser extension required.").font(.caption2)
+private enum BrowserInspectorTab: String, CaseIterable, Identifiable {
+    case actions = "Actions"
+    case snapshot = "DOM Snapshot"
+    case console = "Diagnostics"
+    var id: String { rawValue }
+}
+
+struct BrowserPanel: View {
+    @ObservedObject var model: WorkbenchModel
+    @ObservedObject var browser: BrowserModel
+    var showInspector: Bool = true
+    var onOpenChat: (() -> Void)?
+
+    @State private var inspector: BrowserInspectorTab = .actions
+    @State private var showReset = false
+
+    init(model: WorkbenchModel, showInspector: Bool = true, onOpenChat: (() -> Void)? = nil) {
+        self.model = model
+        self.browser = model.browser
+        self.showInspector = showInspector
+        self.onOpenChat = onOpenChat
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            browserAddressBar
+            Rectangle().fill(WampumPalette.border).frame(height: 1)
+
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !browser.connected {
+                        connectionConfigBanner
+                    }
+
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(WampumPalette.input)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(WampumPalette.border, lineWidth: 1))
+
+                        if let data = browser.screenshot, let image = NSImage(data: data) {
+                            Image(nsImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .padding(6)
+                        } else {
+                            WorkbenchEmptyState(
+                                icon: "globe.desk",
+                                title: browser.connected ? "Connected — Ready to Navigate" : "Isolated Chrome Bridge Disconnected",
+                                detail: browser.connected
+                                    ? "Enter an authorized URL above or run Self-Check to render the controlled tab."
+                                    : "Connects to an ephemeral Chrome context via Playwright MCP without touching your personal browser profile.",
+                                actionTitle: browser.connected ? "Run Self-Check" : "Connect Browser",
+                                action: browser.connected
+                                    ? browser.loadSelfCheck
+                                    : {
+                                        browser.requestConnect(
+                                            scenario: model.session.lab?.id,
+                                            authorizedScope: model.engagementScope,
+                                            contractHash: try? model.session.researchCase?.contract.digest()
+                                        )
+                                    }
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    HStack(spacing: 10) {
+                        Text(browser.status)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(WampumPalette.textSecondary)
+                            .lineLimit(1)
+                            .textSelection(.enabled)
+                        Spacer()
+                        if let time = browser.capturedAt {
+                            Text("Captured " + time.formatted(date: .omitted, time: .standard))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(WampumPalette.textMuted)
+                        }
+                        Toggle("Auto-refresh", isOn: $browser.livePreview)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 11.5))
+                            .disabled(!browser.connected)
+                        Button("Send Frame to Chat") {
+                            if model.attachBrowserCapture() { onOpenChat?() }
+                        }
+                        .controlSize(.small)
+                        .disabled(browser.screenshot == nil || browser.busy || browser.capturing)
+                    }
+                }
+                .padding(14)
+                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+
+                if showInspector {
+                    Rectangle().fill(WampumPalette.border).frame(width: 1)
+                    browserInspectorDrawer
                 }
             }
-            Text(browser.status).font(.caption).textSelection(.enabled)
-            if let receipt=browser.receipts.last {Text("LAST RECEIPT: "+receipt.summary).font(.caption2).textSelection(.enabled)}
-            HSplitView {
-                VStack(alignment:.leading,spacing:6) {
-                    HStack {
-                        Text("CONTROLLED TAB / VIEW-ONLY CAPTURE").font(.caption2)
-                        Spacer()
-                        Toggle("Live",isOn:$browser.livePreview).toggleStyle(.checkbox).font(.caption).disabled(!browser.connected)
-                        Button("Refresh Page State",action:browser.refresh).disabled(!browser.connected || browser.busy || browser.capturing)
-                        Button("Use Capture in Chat"){if model.attachBrowserCapture(){onOpenChat?()}}.disabled(browser.screenshot==nil || browser.busy || browser.capturing)
-                    }
-                    GeometryReader { geometry in
-                        ZStack {
-                            Color.black.opacity(0.4)
-                            if let data=browser.screenshot,let image=NSImage(data:data) {Image(nsImage:image).resizable().scaledToFit().frame(width:geometry.size.width,height:geometry.size.height)}
-                            else {Text("The actual Playwright-controlled page appears here after Go.\nQwen reads its accessibility snapshot; it does not need vision to use browser tools.").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).padding()}
-                        }
-                    }.frame(minHeight:200)
-                    if let time=browser.capturedAt {Text("Last capture: "+time.formatted(date:.omitted,time:.standard)+". Updates after actions or every three seconds when Live is on.").font(.caption2).foregroundStyle(.secondary)}
-                }.frame(minWidth:300)
-                VStack(alignment:.leading,spacing:8) {
-                    Picker("Inspect",selection:$inspector){Text("Actions").tag("Actions");Text("Page").tag("Page");Text("Debug").tag("Debug")}.pickerStyle(.segmented)
-                    if inspector=="Actions" {
-                        TextField("Browser objective",text:$browser.goal).textFieldStyle(.roundedBorder)
-                        Button("Review Context → Ask Qwen"){browser.preparePlan(model:model)}.disabled(!browser.connected || browser.busy || browser.capturing || browser.proposed != nil)
-                        Text("Qwen proposes. You approve one exact action.").font(.caption2).foregroundStyle(.secondary)
-                        if let call=browser.proposed {
-                            Text(call.name).font(.system(size:12,weight:.bold,design:.monospaced))
-                            ScrollView {Text(call.arguments.pretty).font(.system(size:11,design:.monospaced)).textSelection(.enabled)}.frame(maxHeight:140)
-                            HStack {Button("Deny"){browser.denyProposal(model:model)};Button("Allow This Action"){browser.approveProposal(model:model)}.disabled(browser.busy || browser.capturing)}
-                            Text("One use. This page snapshot, goal and scope only.").font(.caption2).foregroundStyle(.secondary)
-                        }
-                        if !browser.explanation.isEmpty {ScrollView{Text(browser.explanation).font(.caption).textSelection(.enabled)}.frame(maxHeight:100)}
-                        ScrollView {Text(browser.events.joined(separator:"\n")).font(.system(size:10,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}
-                    } else if inspector=="Page" {
-                        ScrollView {Text(browser.snapshot).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}
-                    } else {
-                        Text("Connection errors, rejected calls, and console output appear here. A failure stops automatic capture retries. Local browser logs may contain page text and entered values.").font(.caption2)
-                        Button("Show Local Logs",action:browser.revealLogs)
-                        Button("Read Browser Console",action:browser.inspectConsole).disabled(!browser.connected || browser.busy || browser.capturing)
-                        Button("Retry Conditions Changed…"){showReset=true}.disabled(browser.busy || browser.capturing)
-                        ScrollView {Text(browser.diagnostics.isEmpty ? "No diagnostics recorded.":browser.diagnostics).font(.system(size:11,design:.monospaced)).textSelection(.enabled)}
-                    }
-                }.frame(minWidth:220,idealWidth:280,maxWidth:380)
+        }
+        .background(WampumPalette.canvas)
+        .onAppear {
+            browser.goal = model.session.browserGoal ?? ""
+            if let url = model.session.browserURL { browser.address = url }
+        }
+        .onChange(of: browser.goal) { _, value in model.session.browserGoal = value; model.persist() }
+        .onChange(of: browser.address) { _, value in model.session.browserURL = value; model.persist() }
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+                if browser.connected && browser.livePreview && !browser.busy && !browser.capturing && browser.capturedAt != nil {
+                    await browser.capture()
+                }
             }
-        }.padding(12)
-        .onAppear {browser.goal=model.session.browserGoal ?? "";if let url=model.session.browserURL{browser.address=url}}
-        .onChange(of:browser.goal){_,value in model.session.browserGoal=value;model.persist()}
-        .onChange(of:browser.address){_,value in model.session.browserURL=value;model.persist()}
-        .task {while !Task.isCancelled {do{try await Task.sleep(nanoseconds:3_000_000_000)}catch{return};if browser.connected && browser.livePreview && !browser.busy && !browser.capturing && browser.capturedAt != nil {await browser.capture()}}}
-        .confirmationDialog("Allow external browser connections?",isPresented:$browser.showExternalWarning,titleVisibility:.visible){Button("Allow for This Browser Connection",action:browser.connect);Button("Cancel",role:.cancel){browser.showExternalWarning=false}}message:{Text("This isolated Chrome session can connect to websites, redirects and third parties. It uses your ordinary network connection and is not covered by Wampum's proxy tool. Disconnect ends this browser connection.")}
-        .confirmationDialog("Reset rejected browser requests?",isPresented:$showReset,titleVisibility:.visible){Button("Conditions Have Changed",action:browser.resetRejections);Button("Cancel",role:.cancel){}}message:{Text("Reset only after correcting the underlying issue or granting the needed permission. Otherwise the same failed request will repeat. The activity log is preserved.")}
-        .sheet(isPresented:$browser.showPlanReview){VStack(alignment:.leading,spacing:12){Text("Review browser context for local Qwen").font(.title2);Text("This request proposes an action. It does not execute a browser tool.").font(.caption);ScrollView{Text(browser.planPreview).font(.system(size:11,design:.monospaced)).textSelection(.enabled)};HStack{Button("Cancel",action:browser.cancelPlan);Spacer();Button("Ask Qwen"){browser.sendPlan(model:model)}}}.padding(22).frame(width:850,height:650)}
+        }
+        .confirmationDialog("Allow external browser connections?", isPresented: $browser.showExternalWarning, titleVisibility: .visible) {
+            Button("Allow External Session", action: browser.connect)
+            Button("Cancel", role: .cancel) { browser.showExternalWarning = false }
+        } message: {
+            Text("Opens an isolated Chrome context with external network access. Disconnect closes the session.")
+        }
+        .confirmationDialog("Reset rejected browser calls?", isPresented: $showReset, titleVisibility: .visible) {
+            Button("Reset Rejections", action: browser.resetRejections)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Clears prior rejection locks after scope or connection changes.")
+        }
+        .sheet(isPresented: $browser.showPlanReview) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Review Browser Context for Local Model")
+                    .font(.system(size: 16, weight: .semibold))
+                Text("Proposes a single browser action for operator approval.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(WampumPalette.textSecondary)
+                ScrollView {
+                    Text(browser.planPreview)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                }
+                .background(WampumPalette.input)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                HStack {
+                    Button("Cancel", action: browser.cancelPlan)
+                    Spacer()
+                    Button("Request Proposal") { browser.sendPlan(model: model) }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(20)
+            .frame(minWidth: 760, idealWidth: 840, minHeight: 520, idealHeight: 620)
+            .background(WampumPalette.canvas)
+        }
+    }
+
+    private var browserAddressBar: some View {
+        HStack(spacing: 8) {
+            StatusPill(
+                text: browser.connected ? "Connected" : "Offline",
+                tone: browser.connected ? .ok : .neutral,
+                icon: browser.connected ? "circle.fill" : "circle"
+            )
+
+            TextField("http://127.0.0.1:8080 or authorized URL…", text: $browser.address)
+                .font(.system(size: 12.5, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.regular)
+                .onSubmit { if browser.connected { browser.navigate() } }
+
+            Button("Go", action: browser.navigate)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!browser.connected || browser.busy || browser.capturing)
+
+            Button("Refresh", action: browser.refresh)
+                .controlSize(.small)
+                .disabled(!browser.connected || browser.busy || browser.capturing)
+
+            Button("Self-Check", action: browser.loadSelfCheck)
+                .controlSize(.small)
+                .disabled(!browser.connected || browser.busy || browser.capturing)
+
+            if browser.busy || browser.capturing {
+                ProgressView().controlSize(.small)
+                Button("Stop", action: browser.stop).controlSize(.small)
+            }
+
+            if browser.connected {
+                Button("Disconnect", action: browser.disconnect).controlSize(.small)
+            } else {
+                Button("Connect") {
+                    browser.requestConnect(
+                        scenario: model.session.lab?.id,
+                        authorizedScope: model.engagementScope,
+                        contractHash: try? model.session.researchCase?.contract.digest()
+                    )
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(browser.busy || browser.disconnecting)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(WampumPalette.sidebar)
+    }
+
+    private var connectionConfigBanner: some View {
+        WorkbenchCard("Session Isolation", icon: "shield.checkered") {
+            HStack(spacing: 18) {
+                Toggle("Loopback URLs only", isOn: $browser.localOnly)
+                    .disabled(browser.busy)
+                Toggle("Show visible Chrome window", isOn: $browser.showChromeWindow)
+                    .disabled(browser.busy)
+                Spacer()
+                DisclosureGroup("Bridge Paths") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextField("Node binary", text: $browser.nodePath).textFieldStyle(.roundedBorder).controlSize(.small)
+                        TextField("@playwright/mcp/cli.js", text: $browser.serverPath).textFieldStyle(.roundedBorder).controlSize(.small)
+                        Button("Auto-Detect Paths", action: browser.detect).controlSize(.small)
+                    }
+                    .padding(.top, 6)
+                }
+                .frame(maxWidth: 320)
+            }
+            .font(.system(size: 12))
+        }
+    }
+
+    private var browserInspectorDrawer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SubTabBar(tabs: BrowserInspectorTab.allCases, selection: $inspector, label: { $0.rawValue })
+
+            switch inspector {
+            case .actions:
+                WorkbenchCard("Model-Assisted Navigation", icon: "sparkles") {
+                    HStack(spacing: 6) {
+                        Picker("Model", selection: $model.session.model) {
+                            Text("Select model").tag("")
+                            ForEach(model.models) { m in Text(m.name).tag(m.name) }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        Button("Discover", action: model.discover).controlSize(.small).disabled(browser.busy)
+                    }
+                    TextField("Objective (e.g. submit login form and inspect account ID)", text: $browser.goal)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                    Button("Propose Next Action…") { browser.preparePlan(model: model) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(!browser.connected || browser.busy || browser.capturing || browser.proposed != nil)
+                }
+
+                if let call = browser.proposed {
+                    WorkbenchCard("Pending Action Approval", icon: "hand.raised") {
+                        Text(call.name)
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(WampumPalette.amber)
+                        ScrollView {
+                            Text(call.arguments.pretty)
+                                .font(.system(size: 11, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 130)
+                        HStack {
+                            Button("Deny") { browser.denyProposal(model: model) }.controlSize(.small)
+                            Spacer()
+                            Button("Allow Action") { browser.approveProposal(model: model) }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(browser.busy || browser.capturing)
+                        }
+                    }
+                }
+
+                if let receipt = browser.receipts.last {
+                    Text("Last receipt: " + receipt.summary)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(WampumPalette.textMuted)
+                        .textSelection(.enabled)
+                }
+
+                Text("Event Log")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(WampumPalette.textSecondary)
+
+                ScrollView {
+                    Text(browser.events.isEmpty ? "No browser events yet." : browser.events.joined(separator: "\n"))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(WampumPalette.textSecondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                }
+                .background(WampumPalette.input)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+
+            case .snapshot:
+                ScrollView {
+                    Text(browser.snapshot.isEmpty ? "Navigate to a page to inspect its accessibility snapshot." : browser.snapshot)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(WampumPalette.textPrimary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                }
+                .background(WampumPalette.input)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+
+            case .console:
+                HStack(spacing: 6) {
+                    Button("Read Console", action: browser.inspectConsole)
+                        .controlSize(.small)
+                        .disabled(!browser.connected || browser.busy || browser.capturing)
+                    Button("Reveal Logs", action: browser.revealLogs)
+                        .controlSize(.small)
+                    Button("Reset Locks…") { showReset = true }
+                        .controlSize(.small)
+                        .disabled(browser.busy || browser.capturing)
+                }
+                ScrollView {
+                    Text(browser.diagnostics.isEmpty ? "No console or bridge diagnostics recorded." : browser.diagnostics)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(WampumPalette.textSecondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                }
+                .background(WampumPalette.input)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+            }
+        }
+        .padding(12)
+        .frame(width: 350)
+        .background(WampumPalette.sidebar)
     }
 }
-struct ImageAttachmentTray:View {
-    @ObservedObject var model:WorkbenchModel
-    var body:some View {
-        VStack(alignment:.leading,spacing:5) {
-            HStack{Button("Add Images…",action:model.addImages).disabled(model.busy || model.showRequestReview);if !(model.session.images ?? []).isEmpty {Button("Extract Text",action:model.extractImageText);Button("Remove"){model.session.images=[];model.persist()}}}
+
+struct ImageAttachmentTray: View {
+    @ObservedObject var model: WorkbenchModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Button("Attach Image…", action: model.addImages)
+                    .controlSize(.mini)
+                    .disabled(model.busy || model.showRequestReview)
+                if !(model.session.images ?? []).isEmpty {
+                    Button("OCR Text", action: model.extractImageText).controlSize(.mini)
+                    Button("Clear") { model.session.images = []; model.persist() }.controlSize(.mini)
+                }
+            }
             if !(model.session.images ?? []).isEmpty {
-                HStack{ForEach(model.session.images ?? [],id:\.self){path in if let data=try? ImageAttachments.data(path,directory:model.imageDirectory),let image=NSImage(data:data){Image(nsImage:image).resizable().scaledToFit().frame(width:100,height:70)}}}
-                Text(model.capabilities.contains("vision") ? "Image pixels will be sent to the local model after review. Text masking does not redact pixels.":"Selected model has no reported vision. Extract Text uses on-device OCR, or select an installed vision model.").font(.caption2).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    ForEach(model.session.images ?? [], id: \.self) { path in
+                        if let data = try? ImageAttachments.data(path, directory: model.imageDirectory),
+                           let image = NSImage(data: data) {
+                            Image(nsImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 84, height: 56)
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                        }
+                    }
+                }
             }
         }
     }

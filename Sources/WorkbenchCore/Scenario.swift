@@ -78,4 +78,15 @@ public struct ScenarioStore {
         let url=directory.appendingPathComponent("general.json")
         return FileManager.default.fileExists(atPath:url.path) ? try JSONDecoder().decode(Session.self,from:Data(contentsOf:url)) : nil
     }
+    public func clearIndex() throws {
+        let fm = FileManager.default
+        let index = directory.appendingPathComponent("index.json")
+        if fm.fileExists(atPath: index.path) { try fm.removeItem(at: index) }
+    }
+    public func clearAll() throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: directory.path) {
+            try fm.removeItem(at: directory)
+        }
+    }
 }

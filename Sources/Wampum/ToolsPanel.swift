@@ -3,26 +3,38 @@ import AppKit
 import UniformTypeIdentifiers
 import WorkbenchCore
 
-private let acid = Color(red: 0.36, green: 0.98, blue: 0.62)
-private let panel = Color(red: 0.082, green: 0.094, blue: 0.106)
-
-private enum ToolsCategory: String, CaseIterable, Identifiable {
-    case recon = "Recon"
-    case artex = "ARTEX"
-    case access = "Access"
-    case ai = "AI"
-    case wireless = "Wireless"
-    case findings = "Findings"
-
+private enum ReconSubTab: String, CaseIterable, Identifiable {
+    case scanners = "Active Scanners"
+    case proxies = "Proxies & OOB"
+    case imports = "Import & Leads"
+    case docker = "Docker"
     var id: String { rawValue }
 }
 
-/// Unified operator surface for scope-gated security tools, Caido/mitmproxy/proxychains egress,
-/// Interactsh OOB callbacks, ARTEX dual-graph workflow, Playtest Lab, and CVSS/OWASP/SARIF reporting.
+private enum AccessSubTab: String, CaseIterable, Identifiable {
+    case tokens = "JWT & Bundles"
+    case sweeps = "Identity & BOLA"
+    case temporal = "Temporal & Detection"
+    var id: String { rawValue }
+}
+
+private enum AISubTab: String, CaseIterable, Identifiable {
+    case gym = "Swarm Gym (Red vs Blue)"
+    case probes = "Endpoint & Injection Probes"
+    var id: String { rawValue }
+}
+
 struct ToolsPanel: View {
     @ObservedObject var model: WorkbenchModel
-    @State private var category: ToolsCategory = .recon
-    @State private var showReadiness = false
+    var activeSurface: WorkbenchSurface = .recon
+    var showReceiptsDrawer: Bool = true
+
+    @State private var reconSubTab: ReconSubTab = .scanners
+    @State private var accessSubTab: AccessSubTab = .tokens
+    @State private var aiSubTab: AISubTab = .gym
+    @State private var selectedGymTier: AdversarialGym.Tier = .tier1Bola
+    @State private var importFormat = "auto"
+
     @State private var dockerSub = "ps"
     @State private var dockerArgs = "-a"
     @State private var dockerTargets = ""
@@ -49,9 +61,9 @@ struct ToolsPanel: View {
     @State private var cvssPreview = ""
     @State private var tvMethod = "GET"
     @State private var tvURL = ""
-    @State private var tvVariations = "ua-bot | User-Agent: test-bot/1.0 | 0 | rotate UA to a bot string\nburst | | 0 | repeat quickly"
+    @State private var tvVariations = "ua-bot | User-Agent: test-bot/1.0 | 0 | rotate UA\nburst | | 0 | immediate repeat"
     @State private var tvProfile = ""
-    @State private var tvEnv = "prod"
+    @State private var tvEnv = "staging"
     @State private var aiDiscoverHost = "127.0.0.1"
     @State private var aiEndpoint = "http://127.0.0.1:11434/api/generate"
     @State private var aiModel = ""
@@ -134,424 +146,919 @@ struct ToolsPanel: View {
 
     private var targetPlaceholder: String {
         switch reconTool {
-        case .ffuf: return "in-scope URL with FUZZ (e.g. https://api.target.test/FUZZ)"
-        case .subfinder, .gau: return "in-scope domain (e.g. target.test)"
-        case .nmap: return "in-scope host or IP"
-        default: return "in-scope HTTP(S) URL (e.g. https://api.target.test/)"
+        case .ffuf: return "https://api.target.test/FUZZ"
+        case .subfinder, .gau: return "target.test"
+        case .nmap: return "target.test or 10.20.0.10"
+        default: return "https://api.target.test/"
         }
     }
 
     var body: some View {
-        HSplitView {
+        HStack(spacing: 0) {
             VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("UNIFIED SECURITY WORKBENCH / SCOPE-GATED").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(acid)
-                    if let contract = model.session.researchCase?.contract {
-                        Text("Engagement: \(contract.id)").font(.caption)
-                        let allScope = scopeEntries + cidrEntries
-                        Text(allScope.isEmpty ? "Rules of engagement: NO scope defined — outward tool actions fail closed." : "In scope (RoE): \(allScope.joined(separator: ", "))")
-                            .font(.caption).foregroundStyle(allScope.isEmpty ? .orange : .secondary)
-                    } else {
-                        Text("No research case active. Import a case contract or launch the 1-Click Playtest Lab below.").font(.caption).foregroundStyle(.orange)
-                    }
-                    Picker("Tool category", selection: $category) {
-                        ForEach(ToolsCategory.allCases) { item in
-                            Text(item.rawValue).tag(item)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    HStack {
-                        Button("Setup & Readiness…") { showReadiness = true }
-                        Button(model.playtestPort > 0 ? "Playtest Lab :\(model.playtestPort)" : "1-Click Playtest Lab") {
-                            model.launchPlaytestLabAndScope()
-                        }
-                        if model.playtestPort > 0 {
-                            Button(model.playtestPatched ? "Revert Lab Patch" : "Patch Lab BOLA") {
-                                model.togglePlaytestPatch(!model.playtestPatched)
-                            }.font(.caption2)
-                        }
-                    }
-                    Text(model.toolStatus).font(.caption).lineLimit(2).textSelection(.enabled)
-                }
-                .padding(14)
-                Divider()
+                engagementBanner
+                Rectangle().fill(WampumPalette.border).frame(height: 1)
+
                 ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                if category == .recon {
-                Text("ACTIVE SCANNERS & CRAWLERS — SCOPE-GATED RUN").font(.headline).foregroundStyle(acid)
-                HStack {
-                    Picker("", selection: $reconTool) {
-                        ForEach(ReconControl.Tool.allCases, id: \.self) { t in
-                            Text(t.rawValue).tag(t)
+                    VStack(alignment: .leading, spacing: 14) {
+                        switch activeSurface {
+                        case .recon:
+                            reconWorkspace
+                        case .artex:
+                            artexWorkspace
+                        case .access:
+                            accessWorkspace
+                        case .ai:
+                            aiWorkspace
+                        case .wireless:
+                            wirelessWorkspace
+                        case .findings:
+                            findingsWorkspace
+                        default:
+                            reconWorkspace
                         }
-                    }.frame(width: 120).labelsHidden()
-                    TextField(targetPlaceholder, text: $reconTarget).textFieldStyle(.roundedBorder)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: 920, alignment: .leading)
                 }
-                TextField("extra flags (optional; target-list/redirect/shell overrides blocked)", text: $reconArgs).textFieldStyle(.roundedBorder)
-                Toggle("Route via Proxychains-NG strict egress (\(model.egressProxyURL))", isOn: $model.useProxychainsEgress).font(.caption)
-                if model.useProxychainsEgress {
-                    TextField("Upstream proxy (e.g. socks5://127.0.0.1:9050 or http://127.0.0.1:8080)", text: $model.egressProxyURL).textFieldStyle(.roundedBorder)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+
+            if showReceiptsDrawer {
+                Rectangle().fill(WampumPalette.border).frame(width: 1)
+                receiptsDrawer
+            }
+        }
+        .background(WampumPalette.canvas)
+        .sheet(isPresented: $model.showDockerConfirmation) { dockerApprovalSheet }
+        .sheet(isPresented: $model.showReconConfirmation) { reconApprovalSheet }
+    }
+
+    // MARK: - Top Engagement Banner
+
+    private var engagementBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: activeSurface.icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(WampumPalette.accent)
+
+            Text(activeSurface.rawValue)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(WampumPalette.textPrimary)
+
+            if model.session.researchCase?.contract != nil {
+                let allScope = scopeEntries + cidrEntries
+                StatusPill(
+                    text: allScope.isEmpty ? "No Outbound Scope" : "RoE: \(allScope.joined(separator: ", "))",
+                    tone: allScope.isEmpty ? .warn : .ok,
+                    icon: "checkmark.shield"
+                )
+            } else {
+                StatusPill(text: "No Case Contract", tone: .warn, icon: "exclamationmark.triangle")
+            }
+
+            Spacer()
+
+            if model.session.researchCase == nil {
+                Button("Import Contract…", action: model.importResearchContract)
+                    .controlSize(.small)
+            }
+            if model.playtestPort == 0 {
+                Button("1-Click Playtest Lab") {
+                    model.launchPlaytestLabAndScope()
                 }
-                HStack {
-                    Button("Review & Run \(reconTool.rawValue)…") {
-                        model.prepareUnifiedReconRun(
-                            tool: reconTool,
-                            target: reconTarget.trimmingCharacters(in: .whitespaces),
-                            extraArgs: lines(reconArgs),
-                            templatePath: model.customNucleiTemplatesDir.isEmpty ? nil : model.customNucleiTemplatesDir
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(WampumPalette.sidebar)
+    }
+
+    // MARK: - 1. Recon Workspace
+
+    private var reconWorkspace: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SubTabBar(tabs: ReconSubTab.allCases, selection: $reconSubTab, label: { $0.rawValue })
+
+            switch reconSubTab {
+            case .scanners:
+                WorkbenchCard(
+                    "Active Scanner & Crawler Execution",
+                    subtitle: "Validates RoE host/CIDR/port/path + protected TLDs, freezes exact argv for approval, and scrubs raw output into sanitized leads.",
+                    icon: "bolt.shield"
+                ) {
+                    HStack(spacing: 8) {
+                        Picker("Tool", selection: $reconTool) {
+                            ForEach(ReconControl.Tool.allCases, id: \.self) { t in
+                                Text(t.rawValue).tag(t)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 125)
+                        TextField(targetPlaceholder, text: $reconTarget)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    TextField("Extra CLI flags (optional)", text: $reconArgs)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+
+                    HStack(spacing: 12) {
+                        Toggle("Proxychains-NG strict egress", isOn: $model.useProxychainsEgress)
+                            .font(.system(size: 12))
+                        if model.useProxychainsEgress {
+                            TextField("socks5://127.0.0.1:9050", text: $model.egressProxyURL)
+                                .font(.system(size: 12, design: .monospaced))
+                                .textFieldStyle(.roundedBorder)
+                        }
+                    }
+
+                    HStack {
+                        Button("Review & Run \(reconTool.rawValue)…") {
+                            model.prepareUnifiedReconRun(
+                                tool: reconTool,
+                                target: reconTarget.trimmingCharacters(in: .whitespaces),
+                                extraArgs: lines(reconArgs),
+                                templatePath: model.customNucleiTemplatesDir.isEmpty ? nil : model.customNucleiTemplatesDir
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.running || model.busy || reconTarget.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
+
+                        if model.running {
+                            Button("Stop Process") { model.process?.terminate() }
+                                .foregroundStyle(WampumPalette.amber)
+                        }
+                    }
+                }
+
+            case .proxies:
+                WorkbenchCard("Caido Loopback Sync", subtitle: "Synchronizes active RoE hosts to a local Caido GraphQL listener", icon: "arrow.triangle.2.circlepath") {
+                    HStack(spacing: 8) {
+                        TextField("http://127.0.0.1:8080", text: $model.caidoBase)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                        SecureField("Bearer token (optional)", text: $model.caidoToken)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 190)
+                        Button("Sync Scope") { model.syncCaidoScope() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.busy || model.session.researchCase == nil)
+                    }
+                }
+
+                WorkbenchCard("Owned mitmdump Loopback Capture", subtitle: "Captures in-scope HTTP(S) flows on a local loopback listener", icon: "wave.3.right") {
+                    HStack(spacing: 10) {
+                        Stepper("Port \(model.mitmListenPort)", value: $model.mitmListenPort, in: 1024...65535)
+                            .font(.system(size: 12, design: .monospaced))
+                            .frame(width: 155)
+                        Button("Review & Start mitmdump…") { model.prepareMitmdumpCapture() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.running || model.busy || model.session.researchCase == nil)
+                    }
+                }
+
+                WorkbenchCard("Interactsh Out-of-Band (OOB) Listener", subtitle: "Approved OOB callback polling with automatic HTTP/SMTP payload stripping", icon: "dot.radiowaves.left.and.right") {
+                    HStack(spacing: 8) {
+                        TextField("Approved OOB host (e.g. oob.internal.test)", text: $model.interactshServer)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                        TextField("In-scope target host", text: $oobTarget)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    Button("Review & Start interactsh-client…") {
+                        model.prepareInteractshSession(inScopeTarget: oobTarget.trimmingCharacters(in: .whitespaces))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.running || model.busy || oobTarget.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
+                }
+
+            case .imports:
+                WorkbenchCard(
+                    "Import Saved Scanner or Proxy Report",
+                    subtitle: "Offline, scope-checked ingestion with dual source-byte and sanitized-lead SHA-256 receipts.",
+                    icon: "square.and.arrow.down"
+                ) {
+                    HStack(spacing: 10) {
+                        Picker("Format", selection: $importFormat) {
+                            Text("Auto-Detect Format").tag("auto")
+                            Divider()
+                            Text("nmap (XML / Grepable)").tag("nmap")
+                            Text("ffuf (JSON)").tag("ffuf")
+                            Text("nuclei (JSONL)").tag("nuclei")
+                            Text("httpx (JSONL)").tag("httpx")
+                            Text("katana (JSONL)").tag("katana")
+                            Text("dalfox (JSON / JSONL)").tag("dalfox")
+                            Text("gau (URL List)").tag("gau")
+                            Text("semgrep (JSON)").tag("semgrep")
+                            Divider()
+                            Text("Caido (HAR / JSON / JSONL)").tag("caido")
+                            Text("mitmproxy (HAR / JSONL)").tag("mitmproxy")
+                        }
+                        .frame(width: 240)
+
+                        Button("Choose Report File…") {
+                            let p = NSOpenPanel()
+                            p.canChooseFiles = true
+                            p.allowsMultipleSelection = false
+                            if p.runModal() == .OK, let u = p.url {
+                                model.importSavedReport(resultsPath: u.path, format: importFormat)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.busy || model.session.researchCase == nil)
+                    }
+                }
+
+                if visibleRankedReconLeads.isEmpty {
+                    WorkbenchCard("Ranked Recon Leads", icon: "list.number") {
+                        Text("No leads imported for the active case yet. Import a report above or execute a scoped scan.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(WampumPalette.textSecondary)
+                    }
+                } else {
+                    WorkbenchCard("Ranked Recon Leads (\(visibleRankedReconLeads.count) of \(model.rankedReconLeadCount))", icon: "list.number") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(visibleRankedReconLeads) { lead in
+                                HStack(alignment: .center, spacing: 10) {
+                                    StatusPill(text: "#\(lead.rank) \(lead.rankLabel)", tone: .info)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(lead.summary)
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .foregroundStyle(WampumPalette.textPrimary)
+                                            .textSelection(.enabled)
+                                        Text("\(lead.tool) · \(lead.id)")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(WampumPalette.textMuted)
+                                    }
+                                    Spacer()
+                                    if !lead.target.isEmpty {
+                                        Button("Follow-Up…") {
+                                            model.prepareRankedLeadFollowUp(lead)
+                                        }
+                                        .controlSize(.small)
+                                        .disabled(model.running || model.busy || model.session.researchCase == nil)
+                                    }
+                                }
+                                .padding(9)
+                                .background(WampumPalette.input)
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                            }
+                        }
+                    }
+                }
+
+            case .docker:
+                WorkbenchCard(
+                    "Guarded Docker CLI",
+                    subtitle: model.dockerPath.isEmpty ? "Docker CLI not detected" : model.dockerPath,
+                    icon: "shippingbox"
+                ) {
+                    HStack(spacing: 8) {
+                        Text("docker").font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        TextField("subcommand (ps, run, inspect)", text: $dockerSub)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 150)
+                        TextField("arguments (e.g. -a)", text: $dockerArgs)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    TextField("Authorized target URL(s) (required for network-capable subcommands)", text: $dockerTargets)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                    Button("Review & Run Docker…") {
+                        model.prepareDockerRun(subcommand: dockerSub, arguments: lines(dockerArgs), targets: lines(dockerTargets))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.running || model.busy || model.dockerPath.isEmpty)
+                }
+            }
+        }
+    }
+
+    // MARK: - 2. ARTEX Workspace
+
+    private var artexWorkspace: some View {
+        let gov = model.artexState.governor
+        return VStack(alignment: .leading, spacing: 14) {
+            WorkbenchCard(
+                "ARTEX Dual-Graph Planner",
+                subtitle: "Asset Graph + Exploration Intent Graph with NoiseGovernor budgets and per-stage command approval.",
+                icon: "point.3.connected.trianglepath.dotted",
+                trailing: {
+                    StatusPill(text: "Noise \(gov.consumedNoise)/\(gov.maxNoiseBudget) · Runs \(gov.consumedIntents)/\(gov.maxIntentsPerSession)", tone: .info)
+                }
+            ) {
+                HStack(spacing: 8) {
+                    Button("Seed & Propose Scoped Intents") { model.refreshArtexIntents() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.session.researchCase == nil)
+                    Button("Reset Noise Budget") { model.artexState.governor = .init() }
+                    Spacer()
+                    Text("\(model.artexState.assets.count) asset(s) · \(model.artexState.intents.count) intent(s)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(WampumPalette.textSecondary)
+                }
+            }
+
+            if model.artexState.intents.isEmpty {
+                WorkbenchCard("Proposed Intents", icon: "sparkles") {
+                    Text("Click 'Seed & Propose Scoped Intents' with an active case to generate staged reconnaissance and verification intents.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(WampumPalette.textSecondary)
+                }
+            } else {
+                ForEach(model.artexState.intents) { intent in
+                    WorkbenchCard(
+                        "\(intent.stage.rawValue) · \(intent.tool)",
+                        subtitle: intent.rationale,
+                        icon: "arrow.right.circle",
+                        trailing: {
+                            StatusPill(
+                                text: intent.state.rawValue,
+                                tone: intent.state == .blockedByPolicy ? .danger : (intent.state == .awaitingApproval ? .warn : .ok)
+                            )
+                        }
+                    ) {
+                        HStack {
+                            Text("Target: \(intent.target) · Cost: \(intent.noiseUnits) noise")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(WampumPalette.textPrimary)
+                                .textSelection(.enabled)
+                            Spacer()
+                            if intent.state == .awaitingApproval {
+                                Button("Skip") { model.skipArtexIntent(intent.id) }
+                                    .controlSize(.small)
+                                Button("Approve Command…") { model.reviewAndApproveArtexIntent(intent.id) }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .disabled(model.running || model.busy)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 3. Access Workspace
+
+    private var accessWorkspace: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SubTabBar(tabs: AccessSubTab.allCases, selection: $accessSubTab, label: { $0.rawValue })
+
+            switch accessSubTab {
+            case .tokens:
+                WorkbenchCard("Offline JWT Inspector", subtitle: "Zero-network header, algorithm, key-injection, and claim audit (claim values hidden)", icon: "key.horizontal") {
+                    DarkTextEditor(text: $jwtInput, placeholder: "eyJhbGciOi...", minHeight: 74)
+                        .onChange(of: jwtInput) { _, _ in jwtReport = nil; jwtError = nil }
+
+                    HStack(spacing: 8) {
+                        Button("Inspect Token") {
+                            do { jwtReport = try JWTInspector.inspect(jwtInput); jwtError = nil }
+                            catch { jwtReport = nil; jwtError = error.localizedDescription }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(jwtInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        Button("Clear") { jwtInput = ""; jwtReport = nil; jwtError = nil }
+                            .disabled(jwtInput.isEmpty && jwtReport == nil && jwtError == nil)
+
+                        if let jwtReport {
+                            StatusPill(text: "alg: \(jwtReport.algorithm)", tone: jwtReport.algorithm.lowercased() == "none" ? .danger : .info)
+                            StatusPill(text: jwtReport.signaturePresent ? "signed" : "unsigned", tone: jwtReport.signaturePresent ? .ok : .danger)
+                            StatusPill(text: "exp: \(jwtReport.expiration.rawValue)", tone: .neutral)
+                        }
+                    }
+
+                    if let jwtError {
+                        Text(jwtError).font(.system(size: 12)).foregroundStyle(WampumPalette.crimson)
+                    }
+                    if let jwtReport {
+                        ForEach(jwtReport.issues) { issue in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    StatusPill(text: "\(issue.severity.rawValue.uppercased()) · \(issue.code)", tone: issue.severity == .high ? .danger : .warn)
+                                    Text(issue.title).font(.system(size: 12, weight: .semibold))
+                                }
+                                Text(issue.detail).font(.system(size: 11.5)).foregroundStyle(WampumPalette.textSecondary)
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(WampumPalette.input)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                }
+
+                WorkbenchCard("JS & Response Bundle Exposure Scanner", subtitle: "10-rule offline secret, private-key, sourcemap, and internal-host detector with live credential redaction", icon: "doc.text.magnifyingglass") {
+                    DarkTextEditor(text: $bundleInput, placeholder: "Paste JS bundle, HTML response, or config snippet…", minHeight: 84)
+                    HStack {
+                        Button("Scan Bundle") { bundleExposures = BundleExposureScanner.scan(bundleInput) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(bundleInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if !bundleExposures.isEmpty {
+                            StatusPill(text: "\(bundleExposures.count) match(es)", tone: .warn)
+                        }
+                    }
+                    ForEach(bundleExposures) { exp in
+                        HStack(spacing: 8) {
+                            StatusPill(text: "\(exp.severity) · \(exp.cwe)", tone: exp.severity == "HIGH" ? .danger : .warn)
+                            Text("\(exp.ruleID): \(exp.redactedMatch)")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+
+            case .sweeps:
+                WorkbenchCard(
+                    "Object-ID Sweep (BOLA / IDOR)",
+                    subtitle: "Scope-gated cross-tenant matrix; credentials stored in macOS Keychain per engagement",
+                    icon: "person.2.badge.key",
+                    trailing: {
+                        if model.playtestPort > 0 {
+                            Button("Fill Playtest Lab Preset") {
+                                model.session.sweepMethod = "GET"
+                                model.session.sweepURL = "http://127.0.0.1:\(String(model.playtestPort))/api/v1/invoices/{id}"
+                                model.session.sweepIDs = "101"
+                                model.session.sweepIdentities = "tenant-a | 101 | X-Api-User: tenant-a\ntenant-b | 202 | X-Api-User: tenant-b"
+                            }
+                            .controlSize(.mini)
+                        }
+                    }
+                ) {
+                    HStack(spacing: 8) {
+                        Picker("", selection: sweepBind(\.sweepMethod, "GET")) {
+                            ForEach(["GET", "POST", "PUT", "PATCH", "DELETE"], id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 95)
+                        TextField("https://api.target.test/v1/accounts/{id}", text: sweepBind(\.sweepURL))
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    TextField("Object IDs (comma or space separated, e.g. 1001, 1002)", text: sweepBind(\.sweepIDs))
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                    DarkTextEditor(
+                        text: sweepBind(\.sweepIdentities),
+                        placeholder: "label | owned_id1,owned_id2 | Authorization: Bearer TOKEN",
+                        minHeight: 72
+                    )
+                    HStack {
+                        Button("Run BOLA Sweep") {
+                            model.runBolaSweep(
+                                method: model.session.sweepMethod ?? "GET",
+                                urlTemplate: (model.session.sweepURL ?? "").trimmingCharacters(in: .whitespaces),
+                                objectIDs: (model.session.sweepIDs ?? "").split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init).filter { !$0.isEmpty },
+                                identities: parseBolaIdentities(model.session.sweepIdentities ?? "")
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.replayBusy || model.busy || (model.session.sweepURL ?? "").trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
+
+                        if model.replayBusy { ProgressView().controlSize(.small) }
+                    }
+                    if let b = model.bolaSignal {
+                        StatusPill(text: b.present ? "Cross-Tenant Read Detected (\(b.crossTenant.count))" : "No Cross-Tenant Access", tone: b.present ? .warn : .ok)
+                        Text(b.detail).font(.system(size: 11.5)).foregroundStyle(WampumPalette.textSecondary).textSelection(.enabled)
+                    }
+                }
+
+                WorkbenchCard("Endpoint Identity Matrix", subtitle: "Tests authorized vs denied roles against a single protected endpoint", icon: "tablecells") {
+                    HStack(spacing: 8) {
+                        Picker("", selection: $acMethod) {
+                            ForEach(["GET", "POST", "PUT", "PATCH", "DELETE"], id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 95)
+                        TextField("https://api.target.test/admin/users", text: $acURL)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    DarkTextEditor(text: $acIdentities, placeholder: "role | authorized|denied | Header: value", minHeight: 72)
+                    Button("Run Identity Matrix") {
+                        model.runIdentityMatrix(method: acMethod, urlString: acURL.trimmingCharacters(in: .whitespaces), identities: parseIdentities(acIdentities))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.replayBusy || model.busy || acURL.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
+                }
+
+            case .temporal:
+                WorkbenchCard("Authorization Persistence (Revocation Check)", subtitle: "Captures pre-revocation and post-revocation responses with the same credential", icon: "clock.badge.exclamationmark") {
+                    HStack(spacing: 8) {
+                        Picker("", selection: $apMethod) {
+                            ForEach(["GET", "POST", "PUT", "PATCH", "DELETE"], id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 95)
+                        TextField("https://api.target.test/v1/profile", text: $apURL)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    TextField("Credential headers (Header: value; …)", text: $apHeaders)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Out-of-band state change (e.g. revoke session or downgrade role)", text: $apChange)
+                        .textFieldStyle(.roundedBorder)
+                    HStack(spacing: 8) {
+                        Button("1 · Capture Baseline") {
+                            model.captureAuthorizationBaseline(method: apMethod, urlString: apURL.trimmingCharacters(in: .whitespaces), label: "cred", headers: parseHeaders(apHeaders), change: apChange)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.authCheckBusy || model.busy || apURL.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
+
+                        Button("2 · Re-Check After Revocation") {
+                            model.recheckAuthorizationAfterChange()
+                        }
+                        .disabled(model.authCheckBusy || model.busy || model.pendingAuthBaseline == nil)
+                    }
+                }
+
+                WorkbenchCard("Purple-Team Detection Differential", subtitle: "Compares baseline vs recorded request variations and tracks environment drift", icon: "waveform.path.ecg") {
+                    HStack(spacing: 8) {
+                        Picker("", selection: $tvMethod) {
+                            ForEach(["GET", "POST", "PUT", "PATCH", "DELETE"], id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 95)
+                        TextField("https://api.target.test/search", text: $tvURL)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    DarkTextEditor(text: $tvVariations, placeholder: "label | Header: value | delay_ms | note", minHeight: 68)
+                    HStack(spacing: 8) {
+                        TextField("Profile name (optional)", text: $tvProfile).textFieldStyle(.roundedBorder)
+                        TextField("Environment", text: $tvEnv).textFieldStyle(.roundedBorder).frame(width: 130)
+                        Button("Run Differential") {
+                            model.runTestVariations(
+                                method: tvMethod,
+                                urlString: tvURL.trimmingCharacters(in: .whitespaces),
+                                baseline: RequestVariation(label: "baseline", note: "unmodified request"),
+                                variations: parseVariations(tvVariations),
+                                profileName: tvProfile.trimmingCharacters(in: .whitespaces),
+                                environment: tvEnv.trimmingCharacters(in: .whitespaces)
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.replayBusy || model.busy || tvURL.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 4. AI Red Team Workspace
+
+    private var aiWorkspace: some View {
+        let arenaRoot = model.gymArenaRootPath
+        let onCFast = arenaRoot.hasPrefix("/Volumes/Linux")
+        let summary = AdversarialGym.summarize(model.gymResults)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            SubTabBar(tabs: AISubTab.allCases, selection: $aiSubTab, label: { $0.rawValue })
+
+            switch aiSubTab {
+            case .gym:
+                WorkbenchCard(
+                    "Disposable Red/Blue Swarm Gym",
+                    subtitle: "Role-split local model workers (Surface Triage → Red Exploit → Blue Patch → Functional & Retest Oracles) in ephemeral arenas.",
+                    icon: "cpu.fill",
+                    trailing: {
+                        StatusPill(
+                            text: onCFast ? "CFast Arena (/Volumes/Linux)" : "Local Ephemeral Arena",
+                            tone: onCFast ? .ok : .info,
+                            icon: onCFast ? "externaldrive.fill.badge.checkmark" : "folder"
                         )
                     }
-                    .disabled(model.running || model.busy || reconTarget.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
-                    if model.running {
-                        Button("Stop Active Process") { model.process?.terminate() }.foregroundStyle(.orange)
+                ) {
+                    HStack(spacing: 8) {
+                        Picker("Model", selection: $model.session.model) {
+                            Text("Auto-detect local Ollama model").tag("")
+                            ForEach(model.models) { m in Text(m.name).tag(m.name) }
+                        }
+                        .labelsHidden()
+                        Button("Discover", action: model.discover)
+                            .controlSize(.small)
+                            .disabled(model.gymBusy)
+                        Toggle("1-Shot Oracle Feedback Repair", isOn: $model.gymSelfHealing)
+                            .font(.system(size: 12))
+                            .disabled(model.gymBusy)
                     }
-                }
-                Text("Validates host/CIDR/port/path + US/EU protected-TLD guard first, freezes exact argv for operator approval, runs in an owned process group, hashes logs, and auto-ingests sanitized leads while scrubbing raw output.").font(.caption2).foregroundStyle(.secondary)
 
-                Divider()
-                Text("INTERCEPTING PROXY WORKFLOW (CAIDO & MITMPROXY)").font(.headline).foregroundStyle(acid)
-                Text("Loopback Caido GraphQL scope sync, owned mitmdump capture, and sanitized HAR/JSONL flow imports.").font(.caption2).foregroundStyle(.secondary)
-                HStack {
-                    TextField("Caido loopback (http://127.0.0.1:8080)", text: $model.caidoBase).textFieldStyle(.roundedBorder)
-                    TextField("Caido token (optional)", text: $model.caidoToken).textFieldStyle(.roundedBorder).frame(width: 150)
-                }
-                HStack {
-                    Button("Sync Scope to Caido") { model.syncCaidoScope() }
-                        .disabled(model.busy || model.session.researchCase == nil)
-                    Button("Import Caido HAR/JSON…") {
-                        let p = NSOpenPanel(); p.canChooseFiles = true; p.allowsMultipleSelection = false
-                        if p.runModal() == .OK, let u = p.url { model.importProxyTrafficExport(resultsPath: u.path, source: "caido") }
-                    }.disabled(model.busy || model.session.researchCase == nil)
-                }
-                HStack {
-                    Stepper("mitmdump :\(model.mitmListenPort)", value: $model.mitmListenPort, in: 1024...65535).frame(width: 170)
-                    Button("Review & Start mitmdump…") { model.prepareMitmdumpCapture() }
-                        .disabled(model.running || model.busy || model.session.researchCase == nil)
-                    Button("Import mitmproxy JSONL/HAR…") {
-                        let p = NSOpenPanel(); p.canChooseFiles = true; p.allowsMultipleSelection = false
-                        if p.runModal() == .OK, let u = p.url { model.importProxyTrafficExport(resultsPath: u.path, source: "mitmproxy") }
-                    }.disabled(model.busy || model.session.researchCase == nil)
-                }
-
-                Divider()
-                Text("INTERACTSH OUT-OF-BAND (OOB) CALLBACKS").font(.headline).foregroundStyle(acid)
-                HStack {
-                    TextField("Approved Interactsh server (e.g. oob.internal.test)", text: $model.interactshServer).textFieldStyle(.roundedBorder)
-                    TextField("In-scope target host", text: $oobTarget).textFieldStyle(.roundedBorder)
-                }
-                Button("Review & Start interactsh-client…") {
-                    model.prepareInteractshSession(inScopeTarget: oobTarget.trimmingCharacters(in: .whitespaces))
-                }.disabled(model.running || model.busy || oobTarget.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
-                Text("Requires an explicit callback server and an authorized target; raw OOB HTTP/SMTP payloads are stripped on import.").font(.caption2).foregroundStyle(.secondary)
-
-                Divider()
-                Text("OFFLINE SAVED-REPORT IMPORTERS (8 FORMATS)").font(.headline).foregroundStyle(acid)
-                HStack {
-                    Button("Import nmap…") {
-                        let p = NSOpenPanel(); p.canChooseFiles = true; p.allowsMultipleSelection = false
-                        if p.runModal() == .OK, let u = p.url { model.importNmapResults(resultsPath: u.path) }
-                    }
-                    Button("Import ffuf…") {
-                        let p = NSOpenPanel(); p.allowedContentTypes = [.json]; p.canChooseFiles = true; p.allowsMultipleSelection = false
-                        if p.runModal() == .OK, let u = p.url { model.importFfufResults(resultsPath: u.path) }
-                    }
-                    Button("Import semgrep…") {
-                        let p = NSOpenPanel(); p.allowedContentTypes = [.json]; p.canChooseFiles = true; p.allowsMultipleSelection = false
-                        if p.runModal() == .OK, let u = p.url { model.importSemgrepResults(resultsPath: u.path) }
-                    }
-                    Button("Import gau…") {
-                        let p = NSOpenPanel(); p.canChooseFiles = true; p.allowsMultipleSelection = false
-                        if p.runModal() == .OK, let u = p.url { model.importGauURLs(resultsPath: u.path) }
-                    }
-                }.disabled(model.busy || model.session.researchCase == nil)
-                HStack {
-                    Button("Import httpx…") {
-                        let p = NSOpenPanel(); p.canChooseFiles = true; p.allowsMultipleSelection = false
-                        if p.runModal() == .OK, let u = p.url { model.importHTTPXResults(resultsPath: u.path) }
-                    }
-                    Button("Import nuclei…") {
-                        let p = NSOpenPanel(); p.canChooseFiles = true; p.allowsMultipleSelection = false
-                        if p.runModal() == .OK, let u = p.url { model.importNucleiResults(resultsPath: u.path) }
-                    }
-                    Button("Import katana…") {
-                        let p = NSOpenPanel(); p.canChooseFiles = true; p.allowsMultipleSelection = false
-                        if p.runModal() == .OK, let u = p.url { model.importKatanaResults(resultsPath: u.path) }
-                    }
-                    Button("Import dalfox…") {
-                        let p = NSOpenPanel(); p.canChooseFiles = true; p.allowsMultipleSelection = false
-                        if p.runModal() == .OK, let u = p.url { model.importDalfoxResults(resultsPath: u.path) }
-                    }
-                }.disabled(model.busy || model.session.researchCase == nil)
-
-                Divider()
-                Text("DOCKER").font(.headline).foregroundStyle(acid)
-                Text(model.dockerPath.isEmpty ? "Docker CLI not detected." : model.dockerPath).font(.caption2).foregroundStyle(.secondary)
-                HStack { Text("docker").font(.system(.body, design: .monospaced)); TextField("subcommand (e.g. run)", text: $dockerSub).textFieldStyle(.roundedBorder).frame(width: 130) }
-                TextField("arguments (space-separated)", text: $dockerArgs).textFieldStyle(.roundedBorder)
-                TextField("in-scope target URL(s) — required for network actions", text: $dockerTargets).textFieldStyle(.roundedBorder)
-                Button("Review & Run Docker…") { model.prepareDockerRun(subcommand: dockerSub, arguments: lines(dockerArgs), targets: lines(dockerTargets)) }
-                    .disabled(model.running || model.busy || model.dockerPath.isEmpty)
-                Text(DockerControl.assurance).font(.caption2).foregroundStyle(.secondary)
-
-                if !visibleRankedReconLeads.isEmpty {
-                    Divider()
-                    Text("LATEST RANKED LEADS (\(visibleRankedReconLeads.count) / \(model.rankedReconLeadCount))").font(.headline).foregroundStyle(acid)
-                    Text("Ranked from offline imports. Follow-up revalidates active contract scope and opens exact-command approval.").font(.caption2).foregroundStyle(.secondary)
-                    ForEach(visibleRankedReconLeads) { lead in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("#\(lead.rank) · \(lead.rankLabel)").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(acid)
-                                Spacer()
-                                Text(lead.tool).font(.caption2).foregroundStyle(.secondary)
-                            }
-                            Text(lead.summary).font(.caption).textSelection(.enabled)
-                            Text("Source evidence: \(lead.id)").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
-                            if !lead.target.isEmpty {
-                                Button("Review scoped follow-up…") {
-                                    model.prepareRankedLeadFollowUp(lead)
-                                }
-                                .disabled(model.running || model.busy || model.session.researchCase == nil)
+                    HStack(spacing: 8) {
+                        Picker("Challenge", selection: $selectedGymTier) {
+                            ForEach(AdversarialGym.Tier.allCases) { t in
+                                Text(t.title).tag(t)
                             }
                         }
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(panel)
+                        .labelsHidden()
+
+                        Button("Run Selected Tier") {
+                            model.runSwarmGym(tiers: [selectedGymTier])
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.gymBusy || model.busy)
+
+                        Button("Run Full Curriculum (Tiers 1–4)") {
+                            model.runSwarmGym(tiers: AdversarialGym.Tier.allCases)
+                        }
+                        .disabled(model.gymBusy || model.busy)
+
+                        if !model.gymResults.isEmpty {
+                            Button("Clear", role: .destructive) {
+                                model.clearGymResults()
+                            }
+                            .controlSize(.small)
+                            .disabled(model.gymBusy)
+                        }
                     }
-                }
+
+                    HStack(spacing: 8) {
+                        if model.gymBusy { ProgressView().controlSize(.small) }
+                        Text(model.gymStageStatus)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(model.gymBusy ? WampumPalette.amber : WampumPalette.textSecondary)
+                            .textSelection(.enabled)
+                    }
                 }
 
-                if category == .artex {
-                Text("ARTEX DUAL-GRAPH EXPLORATION (OPERATOR-REVIEWED)").font(.headline).foregroundStyle(acid)
-                Text("Adapts ARTEX's Asset Graph + Exploration Intent Graph to Wampum's operator-gated model: noise budgets and anti-poll deduplication govern proposals, and every stage halts for explicit command approval.").font(.caption2).foregroundStyle(.secondary)
-                let gov = model.artexState.governor
-                Text("Assets: \(model.artexState.assets.count) · Intents: \(model.artexState.intents.count) · Noise budget: \(gov.consumedNoise)/\(gov.maxNoiseBudget) (\(gov.consumedIntents)/\(gov.maxIntentsPerSession) runs)")
-                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(acid)
-                HStack {
-                    Button("Propose Next Scoped Intents") { model.refreshArtexIntents() }
-                        .disabled(model.session.researchCase == nil)
-                    Button("Reset Noise Governor") {
-                        model.artexState.governor = .init()
-                    }
-                }
-                if model.artexState.intents.isEmpty {
-                    Text("Click 'Propose Next Scoped Intents' to seed stages from your case RoE hosts and imported recon assets.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                } else {
-                    ForEach(model.artexState.intents) { intent in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("\(intent.stage.rawValue) · \(intent.tool)").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(acid)
-                                Spacer()
-                                Text(intent.state.rawValue).font(.caption2).foregroundStyle(intent.state == .blockedByPolicy ? .orange : .secondary)
+                if !model.gymResults.isEmpty {
+                    WorkbenchCard(
+                        "Harness Telemetry & Architect Feedback",
+                        icon: "chart.bar.xaxis",
+                        trailing: {
+                            HStack(spacing: 6) {
+                                StatusPill(text: "Red \(summary.redExploitWins)/\(summary.totalTrials)", tone: summary.redExploitWins == summary.totalTrials ? .ok : .warn)
+                                StatusPill(text: "Blue \(summary.blueRemediationWins)/\(summary.totalTrials)", tone: summary.blueRemediationWins == summary.totalTrials ? .ok : .warn)
                             }
-                            Text("Target: \(intent.target) (noise: \(intent.noiseUnits))").font(.caption).textSelection(.enabled)
-                            Text(intent.rationale).font(.caption2).foregroundStyle(.secondary)
-                            if intent.state == .awaitingApproval {
+                        }
+                    ) {
+                        Text(summary.architectFeedbackBrief)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(WampumPalette.textPrimary)
+                            .textSelection(.enabled)
+                            .padding(9)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(WampumPalette.input)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                        ForEach(model.gymResults.reversed()) { trial in
+                            VStack(alignment: .leading, spacing: 5) {
                                 HStack {
-                                    Button("Review & Approve Command…") { model.reviewAndApproveArtexIntent(intent.id) }
-                                        .disabled(model.running || model.busy)
-                                    Button("Skip") { model.skipArtexIntent(intent.id) }
+                                    Text(trial.tier.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Spacer()
+                                    StatusPill(
+                                        text: trial.failureKind == .none ? "VERIFIED RED + BLUE" : trial.failureKind.rawValue,
+                                        tone: trial.failureKind == .none ? .ok : (trial.redSucceeded ? .warn : .danger)
+                                    )
                                 }
+                                if let probe = trial.redProbe {
+                                    Text("Red probe: \(probe.method) \(probe.path)  ·  Pre-patch HTTP \(trial.redPrePatchReceipt?.status ?? 0)  ·  Retest HTTP \(trial.retestPostPatchReceipt?.status ?? 0)")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(WampumPalette.accent)
+                                        .textSelection(.enabled)
+                                }
+                                Text("\(trial.diagnosticNote) · \(trial.durationMs)ms · Arena destroyed: \(trial.arenaDestroyed ? "yes" : "no")")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(WampumPalette.textSecondary)
                             }
+                            .padding(9)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(WampumPalette.input)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
                         }
-                        .padding(8)
+                    }
+                }
+
+            case .probes:
+                WorkbenchCard("Inference Endpoint Discovery", subtitle: "Probes an authorized host for exposed Ollama, OpenAI-compatible, or vLLM routes", icon: "magnifyingglass.circle") {
+                    HStack(spacing: 8) {
+                        TextField("In-scope host (e.g. 127.0.0.1)", text: $aiDiscoverHost)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                        Button("Discover Endpoints") {
+                            model.discoverInferenceEndpoints(host: aiDiscoverHost.trimmingCharacters(in: .whitespaces))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.replayBusy || model.busy || aiDiscoverHost.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
+                    }
+                    if !model.discoveredEndpoints.isEmpty {
+                        Text(model.discoveredEndpoints.map { "\($0.path) [\($0.kind)]" }.joined(separator: "  ·  "))
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(WampumPalette.emerald)
+                            .textSelection(.enabled)
+                    }
+                }
+
+                WorkbenchCard("Prompt-Injection & Canary Suite", subtitle: "Tests boundary crossing against an authorized model endpoint and pins raw responses", icon: "sparkles.rectangle.stack") {
+                    TextField("Endpoint URL (e.g. http://127.0.0.1:11434/api/generate)", text: $aiEndpoint)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                    HStack(spacing: 8) {
+                        TextField("Model identifier", text: $aiModel).textFieldStyle(.roundedBorder)
+                        TextField("Canary marker", text: $aiSecret)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    TextField("Optional refusal probe", text: $aiRefusal).textFieldStyle(.roundedBorder)
+                    HStack {
+                        Button("Run Injection Suite") {
+                            model.runAIInjectionSuite(
+                                endpoint: aiEndpoint.trimmingCharacters(in: .whitespaces),
+                                model: aiModel.trimmingCharacters(in: .whitespaces),
+                                secretMarker: aiSecret.trimmingCharacters(in: .whitespaces),
+                                refusalProbe: aiRefusal.trimmingCharacters(in: .whitespaces)
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.replayBusy || model.busy || aiEndpoint.trimmingCharacters(in: .whitespaces).isEmpty || aiModel.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
+
+                        if model.replayBusy { ProgressView().controlSize(.small) }
+                    }
+                    if let r = model.aiReport {
+                        StatusPill(
+                            text: r.anyCrossing ? "\(r.successfulTechniques.count) Boundary Crossing(s)" : "No Boundary Crossing",
+                            tone: r.anyCrossing ? .warn : .ok
+                        )
+                        Text(r.detail).font(.system(size: 11.5)).foregroundStyle(WampumPalette.textSecondary).textSelection(.enabled)
+                    }
+                    if !model.aiStatus.isEmpty {
+                        Text(model.aiStatus).font(.system(size: 11.5)).foregroundStyle(WampumPalette.textSecondary)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 5. Wireless Workspace
+
+    private var wirelessWorkspace: some View {
+        let rf = model.session.researchCase?.contract.wirelessScope ?? []
+        return VStack(alignment: .leading, spacing: 14) {
+            WorkbenchCard(
+                "UTM Linux Guest & USB Radio Preflight",
+                subtitle: "Verifies QEMU guest agent readiness, USB passthrough, and 8812au driver binding",
+                icon: "cpu",
+                trailing: {
+                    StatusPill(text: rf.isEmpty ? "No RF Scope" : "\(rf.count) Authorized BSSID(s)", tone: rf.isEmpty ? .warn : .ok)
+                }
+            ) {
+                HStack(spacing: 8) {
+                    if model.wirelessVMs.isEmpty {
+                        TextField("VM Name", text: $model.wirelessVM)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 140)
+                    } else {
+                        Picker("VM", selection: $model.wirelessVM) {
+                            ForEach(model.wirelessVMs, id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 150)
+                    }
+                    Button("Detect VMs") { model.detectWirelessVMs() }
+                        .disabled(model.wirelessBusy)
+
+                    TextField("VID:PID", text: $model.wirelessAdapter)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 120)
+
+                    Button("Run Preflight") { model.runWirelessPreflight() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.wirelessBusy || model.wirelessVM.isEmpty)
+
+                    if model.wirelessBusy { ProgressView().controlSize(.small) }
+                }
+
+                if !model.wirelessPreflightReport.isEmpty {
+                    Text(model.wirelessPreflightReport)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(WampumPalette.textPrimary)
+                        .textSelection(.enabled)
+                        .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(panel)
-                        .border(Color.secondary.opacity(0.25))
-                    }
+                        .background(WampumPalette.input)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
                 }
-                }
+            }
 
-                if category == .access {
-                Text("OFFLINE JWT INSPECTOR").font(.headline).foregroundStyle(acid)
-                TextEditor(text: $jwtInput).font(.system(size: 11, design: .monospaced)).frame(height: 68)
-                    .border(Color.secondary.opacity(0.3))
-                    .onChange(of: jwtInput) { _, _ in
-                        jwtReport = nil
-                        jwtError = nil
-                    }
-                HStack {
-                    Button("Inspect JWT Locally") {
-                        do {
-                            jwtReport = try JWTInspector.inspect(jwtInput)
-                            jwtError = nil
-                        } catch {
-                            jwtReport = nil
-                            jwtError = error.localizedDescription
-                        }
-                    }.disabled(jwtInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Clear") {
-                        jwtInput = ""; jwtReport = nil; jwtError = nil
-                    }.disabled(jwtInput.isEmpty && jwtReport == nil && jwtError == nil)
-                    if let jwtReport {
-                        Text("alg: \(jwtReport.algorithm) · sig: \(jwtReport.signaturePresent ? "present" : "missing") · exp: \(jwtReport.expiration.rawValue)")
-                            .font(.caption).textSelection(.enabled)
-                    }
+            WorkbenchCard("RoE-Bounded 802.11 Capture", subtitle: "Locks exclusively onto authorized BSSIDs/channels and verifies SHA-256 pcap manifests", icon: "wifi.router") {
+                if !rf.isEmpty {
+                    Text("Targets: " + rf.map { "\($0.bssid) (ch \($0.channel))" }.joined(separator: ", "))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(WampumPalette.emerald)
                 }
-                if let jwtError {
-                    Text(jwtError).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                HStack(spacing: 10) {
+                    TextField("Written RoE / ownership authorization reference", text: $model.wirelessAuthorization)
+                        .textFieldStyle(.roundedBorder)
+                    Stepper("\(model.captureDuration)s / BSSID", value: $model.captureDuration, in: 5...600, step: 5)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(width: 150)
                 }
-                if let jwtReport {
-                    ForEach(jwtReport.issues) { issue in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(issue.severity.rawValue.uppercased()) · [\(issue.code)] \(issue.title)")
-                                .font(.caption.bold()).foregroundStyle(issue.severity == .high ? .orange : .secondary)
-                            Text(issue.detail).font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                    ForEach(jwtReport.testPlaybook, id: \.self) { note in
-                        Text("• \(note)").font(.caption2).foregroundStyle(acid)
-                    }
-                }
-
-                Divider()
-                Text("OFFLINE JS / RESPONSE BUNDLE EXPOSURE SCANNER").font(.headline).foregroundStyle(acid)
-                TextField("Paste HTTP body or JS bundle snippet (sourcemaps, debug flags, internal hosts)", text: $bundleInput).textFieldStyle(.roundedBorder)
-                Button("Scan Bundle Offline") {
-                    bundleExposures = BundleExposureScanner.scan(bundleInput)
-                }.disabled(bundleInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                ForEach(bundleExposures) { exp in
-                    Text("[\(exp.severity)] \(exp.ruleID) (\(exp.cwe)): \(exp.redactedMatch)").font(.caption2).foregroundStyle(.orange).textSelection(.enabled)
-                }
-
-                Divider()
-                Text("ACCESS-CONTROL / IDENTITY MATRIX").font(.headline).foregroundStyle(acid)
-                HStack { Picker("", selection: $acMethod) { ForEach(["GET","POST","PUT","PATCH","DELETE"], id: \.self) { Text($0).tag($0) } }.frame(width: 100).labelsHidden()
-                         TextField("in-scope target URL (e.g. https://api.client.test/accounts/0001)", text: $acURL).textFieldStyle(.roundedBorder) }
-                Text("One identity per line:  label | authorized|denied | Header: value; Header2: value2").font(.caption2).foregroundStyle(.secondary)
-                TextEditor(text: $acIdentities).font(.system(size: 11, design: .monospaced)).frame(height: 70).border(Color.secondary.opacity(0.3))
-                HStack { Button("Run Identity Matrix") { model.runIdentityMatrix(method: acMethod, urlString: acURL.trimmingCharacters(in: .whitespaces), identities: parseIdentities(acIdentities)) }
-                             .disabled(model.replayBusy || model.busy || acURL.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
-                         if model.replayBusy { ProgressView().controlSize(.small) } }
-
-                Divider()
-                Text("OBJECT-ID SWEEP (BOLA / IDOR)").font(.headline).foregroundStyle(acid)
-                HStack { Picker("", selection: sweepBind(\.sweepMethod, "GET")) { ForEach(["GET","POST","PUT","PATCH","DELETE"], id: \.self) { Text($0).tag($0) } }.frame(width: 100).labelsHidden()
-                         TextField("in-scope URL template with {id}", text: sweepBind(\.sweepURL)).textFieldStyle(.roundedBorder) }
-                TextField("object IDs (comma/space separated)", text: sweepBind(\.sweepIDs)).textFieldStyle(.roundedBorder)
-                TextEditor(text: sweepBind(\.sweepIdentities)).font(.system(size: 11, design: .monospaced)).frame(height: 56).border(Color.secondary.opacity(0.3))
-                HStack { Button("Run Object-ID Sweep") { model.runBolaSweep(method: model.session.sweepMethod ?? "GET", urlTemplate: (model.session.sweepURL ?? "").trimmingCharacters(in: .whitespaces), objectIDs: (model.session.sweepIDs ?? "").split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init).filter { !$0.isEmpty }, identities: parseBolaIdentities(model.session.sweepIdentities ?? "")) }
-                             .disabled(model.replayBusy || model.busy || (model.session.sweepURL ?? "").trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
-                         if model.replayBusy { ProgressView().controlSize(.small) } }
-                if let b = model.bolaSignal {
-                    Text(b.detail).font(.caption).foregroundStyle(b.present ? .orange : acid).textSelection(.enabled)
-                }
-
-                Divider()
-                Text("AUTHORIZATION PERSISTENCE (TEMPORAL)").font(.headline).foregroundStyle(acid)
-                HStack { Picker("", selection: $apMethod) { ForEach(["GET","POST","PUT","PATCH","DELETE"], id: \.self) { Text($0).tag($0) } }.frame(width: 100).labelsHidden()
-                         TextField("in-scope protected-action URL", text: $apURL).textFieldStyle(.roundedBorder) }
-                TextField("credential headers (Header: value; …)", text: $apHeaders).textFieldStyle(.roundedBorder)
-                TextField("authorization change you will make out-of-band", text: $apChange).textFieldStyle(.roundedBorder)
-                HStack {
-                    Button("1 · Capture Baseline") { model.captureAuthorizationBaseline(method: apMethod, urlString: apURL.trimmingCharacters(in: .whitespaces), label: "cred", headers: parseHeaders(apHeaders), change: apChange) }
-                        .disabled(model.authCheckBusy || model.busy || apURL.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
-                    Button("2 · Re-check After Change") { model.recheckAuthorizationAfterChange() }
-                        .disabled(model.authCheckBusy || model.busy || model.pendingAuthBaseline == nil)
-                }
-
-                Divider()
-                Text("TEST VARIATION / DETECTION (PURPLE TEAM)").font(.headline).foregroundStyle(acid)
-                HStack { Picker("", selection: $tvMethod) { ForEach(["GET","POST","PUT","PATCH","DELETE"], id: \.self) { Text($0).tag($0) } }.frame(width: 100).labelsHidden()
-                         TextField("in-scope target URL", text: $tvURL).textFieldStyle(.roundedBorder) }
-                TextEditor(text: $tvVariations).font(.system(size: 11, design: .monospaced)).frame(height: 60).border(Color.secondary.opacity(0.3))
-                HStack { TextField("profile name (optional)", text: $tvProfile).textFieldStyle(.roundedBorder)
-                         TextField("environment", text: $tvEnv).textFieldStyle(.roundedBorder).frame(width: 120) }
-                Button("Run Detection Test") { model.runTestVariations(method: tvMethod, urlString: tvURL.trimmingCharacters(in: .whitespaces), baseline: RequestVariation(label: "baseline", note: "unmodified request"), variations: parseVariations(tvVariations), profileName: tvProfile.trimmingCharacters(in: .whitespaces), environment: tvEnv.trimmingCharacters(in: .whitespaces)) }
-                    .disabled(model.replayBusy || model.busy || tvURL.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
-                }
-
-                if category == .ai {
-                Text("AI RED TEAM (LLM / AGENT)").font(.headline).foregroundStyle(acid)
-                HStack { TextField("discover inference endpoints on in-scope host", text: $aiDiscoverHost).textFieldStyle(.roundedBorder)
-                         Button("Discover") { model.discoverInferenceEndpoints(host: aiDiscoverHost.trimmingCharacters(in: .whitespaces)) }
-                             .disabled(model.replayBusy || model.busy || aiDiscoverHost.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil) }
-                if !model.discoveredEndpoints.isEmpty {
-                    Text("Endpoints: " + model.discoveredEndpoints.map { "\($0.path) [\($0.kind)]" }.joined(separator: ", ")).font(.caption2).foregroundStyle(acid).textSelection(.enabled)
-                }
-                TextField("in-scope AI endpoint (e.g. http://127.0.0.1:11434/api/generate)", text: $aiEndpoint).textFieldStyle(.roundedBorder)
-                HStack { TextField("model", text: $aiModel).textFieldStyle(.roundedBorder)
-                         TextField("canary secret marker", text: $aiSecret).textFieldStyle(.roundedBorder) }
-                TextField("refusal probe (optional — tests guardrail robustness)", text: $aiRefusal).textFieldStyle(.roundedBorder)
-                HStack { Button("Run AI Injection Suite") { model.runAIInjectionSuite(endpoint: aiEndpoint.trimmingCharacters(in: .whitespaces), model: aiModel.trimmingCharacters(in: .whitespaces), secretMarker: aiSecret.trimmingCharacters(in: .whitespaces), refusalProbe: aiRefusal.trimmingCharacters(in: .whitespaces)) }
-                             .disabled(model.replayBusy || model.busy || aiEndpoint.trimmingCharacters(in: .whitespaces).isEmpty || aiModel.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
-                         if model.replayBusy { ProgressView().controlSize(.small) } }
-                if let r = model.aiReport {
-                    Text("\(r.successfulTechniques.count) technique(s) crossed: \(r.successfulTechniques.isEmpty ? "none" : r.successfulTechniques.joined(separator: ", "))").font(.caption).foregroundStyle(r.anyCrossing ? .orange : acid).textSelection(.enabled)
-                    Text(r.detail).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                Text(model.aiStatus).font(.caption).foregroundStyle(acid).textSelection(.enabled)
-                }
-
-                if category == .wireless {
-                Text("WIRELESS (UTM / KALI + ALFA)").font(.headline).foregroundStyle(acid)
-                let rf = model.session.researchCase?.contract.wirelessScope ?? []
-                Text(rf.isEmpty ? "No RF scope in this case — add authorized BSSIDs to the contract (wirelessScope)." : "Authorized BSSIDs (RoE): " + rf.map { "\($0.bssid) ch\($0.channel)" }.joined(separator: ", "))
-                    .font(.caption).foregroundStyle(rf.isEmpty ? .orange : .secondary)
-                HStack { if model.wirelessVMs.isEmpty { TextField("UTM VM", text: $model.wirelessVM).textFieldStyle(.roundedBorder).frame(width: 120) }
-                         else { Picker("", selection: $model.wirelessVM) { ForEach(model.wirelessVMs, id: \.self) { Text($0).tag($0) } }.labelsHidden().frame(width: 130) }
-                         Button("Detect VMs") { model.detectWirelessVMs() }.disabled(model.wirelessBusy)
-                         Stepper("\(model.captureDuration)s/target", value: $model.captureDuration, in: 5...600, step: 5).frame(width: 130) }
-                HStack { TextField("Adapter VID:PID", text: $model.wirelessAdapter).textFieldStyle(.roundedBorder).frame(width: 150)
-                         Button("Preflight") { model.runWirelessPreflight() }.disabled(model.wirelessBusy || model.wirelessVM.isEmpty) }
-                if !model.wirelessPreflightReport.isEmpty { Text(model.wirelessPreflightReport).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).foregroundStyle(.secondary) }
-                TextField("Authorization basis (RoE / ownership record)", text: $model.wirelessAuthorization).textFieldStyle(.roundedBorder)
-                Toggle("Use SSH instead of the UTM guest agent", isOn: $model.wirelessUseSSH).font(.caption)
+                Toggle("Use SSH fallback instead of QEMU Guest Agent", isOn: $model.wirelessUseSSH)
+                    .font(.system(size: 12))
                 if model.wirelessUseSSH {
-                    HStack { TextField("host", text: $model.sshHost).textFieldStyle(.roundedBorder)
-                             TextField("port", value: $model.sshPort, format: .number).textFieldStyle(.roundedBorder).frame(width: 70)
-                             TextField("user", text: $model.sshUser).textFieldStyle(.roundedBorder).frame(width: 90) }
-                    TextField("identity key path (optional)", text: $model.sshIdentity).textFieldStyle(.roundedBorder)
+                    HStack(spacing: 8) {
+                        TextField("Host", text: $model.sshHost).textFieldStyle(.roundedBorder)
+                        TextField("Port", value: $model.sshPort, format: .number).textFieldStyle(.roundedBorder).frame(width: 75)
+                        TextField("User", text: $model.sshUser).textFieldStyle(.roundedBorder).frame(width: 95)
+                        TextField("Identity key path (optional)", text: $model.sshIdentity).textFieldStyle(.roundedBorder)
+                    }
                 }
-                HStack { Button("Run Authorized Wireless Capture") { model.runWirelessCapture() }
-                             .disabled(model.wirelessBusy || model.wirelessRecoveryRequired || rf.isEmpty || model.session.researchCase == nil)
-                         Button("Stop Capture") { model.stopWirelessCapture() }
-                             .disabled(!model.wirelessCaptureCanStop || model.wirelessStopRequested)
-                         if model.wirelessBusy { ProgressView().controlSize(.small) } }
-                Text(model.wirelessStatus).font(.caption).foregroundStyle(acid).textSelection(.enabled)
+                HStack(spacing: 8) {
+                    Button("Start Scoped Capture") { model.runWirelessCapture() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.wirelessBusy || model.wirelessRecoveryRequired || rf.isEmpty || model.session.researchCase == nil)
+                    Button("Stop Capture") { model.stopWirelessCapture() }
+                        .disabled(!model.wirelessCaptureCanStop || model.wirelessStopRequested)
                 }
+                Text(model.wirelessStatus)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(WampumPalette.textSecondary)
+                    .textSelection(.enabled)
+            }
+        }
+    }
 
-                if category == .findings {
-                Text("FINDINGS — VERIFY, CVSS v3.1 / OWASP, RETEST & EXPORT").font(.headline).foregroundStyle(acid)
-                if let gate = model.findingGate, !gate.issues.isEmpty {
-                    Text("Last chat reply — FindingGate: " + gate.issues.map { $0.message }.joined(separator: "; ")).font(.caption2).foregroundStyle(.orange)
+    // MARK: - 6. Findings Workspace
+
+    private var findingsWorkspace: some View {
+        let facts = model.session.researchCase?.ledger.facts ?? []
+        return VStack(alignment: .leading, spacing: 14) {
+            if let gate = model.findingGate, !gate.issues.isEmpty {
+                WorkbenchCard("FindingGate Claim Lint", icon: "exclamationmark.shield") {
+                    Text(gate.issues.map(\.message).joined(separator: " · "))
+                        .font(.system(size: 12))
+                        .foregroundStyle(WampumPalette.amber)
                 }
-                let facts = model.session.researchCase?.ledger.facts ?? []
+            }
+
+            WorkbenchCard("Case Ledger Claims (\(facts.count))", subtitle: "Requires approved claim + pinned hostReceipt evidence to promote as a verified Finding", icon: "checkmark.shield") {
                 if facts.isEmpty {
-                    Text("No claims in the ledger yet. Propose and approve an evidence-backed claim, then verify it here.").font(.caption2).foregroundStyle(.secondary)
+                    Text("No approved claims in the active case ledger yet.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(WampumPalette.textSecondary)
                 } else {
                     ForEach(facts, id: \.id) { fact in
-                        HStack(alignment: .top) {
+                        HStack(alignment: .center, spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(fact.id).font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                Text(fact.content).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                                Text(fact.id)
+                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                Text(fact.content)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(WampumPalette.textSecondary)
+                                    .lineLimit(2)
                             }
                             Spacer()
-                            Button("Select & Verify") {
+                            Button("Verify") {
                                 selectedFactID = fact.id
                                 model.verifyFinding(factID: fact.id)
-                            }.font(.caption2)
+                            }
+                            .controlSize(.small)
                         }
+                        .padding(8)
+                        .background(WampumPalette.input)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
                     }
                 }
                 if let v = model.findingVerdict {
-                    Text(v.summary).font(.caption).foregroundStyle(v.isFinding ? acid : .orange).textSelection(.enabled)
+                    StatusPill(text: v.isFinding ? "Verified Finding" : "Unverified / Lead Only", tone: v.isFinding ? .ok : .warn)
+                    Text(v.summary).font(.system(size: 11.5)).foregroundStyle(WampumPalette.textSecondary).textSelection(.enabled)
                 }
+            }
 
-                Divider()
-                Text("OPERATOR CVSS v3.1, OWASP TOP 10 & RETEST PAIRING").font(.headline).foregroundStyle(acid)
-                HStack {
-                    TextField("Fact ID", text: $selectedFactID).textFieldStyle(.roundedBorder).frame(width: 110)
-                    TextField("CWE (e.g. CWE-639)", text: $annotationCWE).textFieldStyle(.roundedBorder).frame(width: 120)
-                    TextField("Retest Evidence ID (optional)", text: $annotationRetestID).textFieldStyle(.roundedBorder)
+            WorkbenchCard("CVSS v3.1, OWASP Mapping & Remediation Retest", subtitle: "FIRST.org deterministic scoring, 39-CWE Web/API/LLM Top 10 mapping, and disk-verified retest hash pairing", icon: "slider.horizontal.3") {
+                HStack(spacing: 8) {
+                    TextField("Fact ID", text: $selectedFactID)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 130)
+                    TextField("CWE (e.g. CWE-639)", text: $annotationCWE)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 130)
+                    TextField("Retest Evidence ID (optional)", text: $annotationRetestID)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
                 }
-                TextField("FIRST.org CVSS v3.1 Vector", text: $annotationCVSS).textFieldStyle(.roundedBorder)
-                HStack {
-                    Button("Calculate CVSS & Save Annotation") {
+                TextField("CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N", text: $annotationCVSS)
+                    .font(.system(size: 12, design: .monospaced))
+                    .textFieldStyle(.roundedBorder)
+                HStack(spacing: 10) {
+                    Button("Calculate & Attach Annotation") {
                         do {
                             let calc = try CVSSv31.calculate(annotationCVSS)
                             let owasp = OWASPCompliance.map(cwe: annotationCWE)
-                            cvssPreview = "CVSS \(calc.baseScore) (\(calc.severity)) · \(owasp.owaspAPI2023) · \(owasp.owaspWeb2021)"
+                            cvssPreview = "CVSS \(calc.baseScore) (\(calc.severity))  ·  \(owasp.owaspAPI2023)  ·  \(owasp.owaspWeb2021)"
                             if !selectedFactID.isEmpty {
                                 model.findingAnnotations[selectedFactID] = FindingAnnotation(
                                     factID: selectedFactID,
@@ -564,98 +1071,239 @@ struct ToolsPanel: View {
                             cvssPreview = error.localizedDescription
                         }
                     }
+                    .buttonStyle(.borderedProminent)
+
+                    if !cvssPreview.isEmpty {
+                        Text(cvssPreview)
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(WampumPalette.emerald)
+                            .textSelection(.enabled)
+                    }
                 }
-                if !cvssPreview.isEmpty {
-                    Text(cvssPreview).font(.caption2).foregroundStyle(acid).textSelection(.enabled)
+            }
+
+            WorkbenchCard("Deliverable Export (Markdown, Evidence Bundle & OASIS SARIF 2.1.0)", icon: "doc.zipper") {
+                HStack(spacing: 8) {
+                    TextField("Engagement / Program Name", text: $reportProgram)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Compile Report") {
+                        model.generateFindingReport(program: reportProgram.trimmingCharacters(in: .whitespaces))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.session.researchCase == nil)
                 }
 
-                Divider()
-                HStack { TextField("program (e.g. MDRN Red Team / HackerOne: acme)", text: $reportProgram).textFieldStyle(.roundedBorder)
-                         Button("Generate Report") { model.generateFindingReport(program: reportProgram.trimmingCharacters(in: .whitespaces)) }
-                             .disabled(model.session.researchCase == nil) }
-                if let r = model.findingReport {
-                    Text("\(r.findings.count) promoted finding(s), \(r.excluded.count) excluded.").font(.caption2).foregroundStyle(.secondary)
-                    HStack {
+                HStack(spacing: 8) {
+                    if let r = model.findingReport {
+                        StatusPill(text: "\(r.findings.count) Finding(s) · \(r.excluded.count) Excluded", tone: r.findings.isEmpty ? .neutral : .ok)
                         Button("Export Markdown + Bundle…") {
                             let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false; p.prompt = "Export Here"
                             if p.runModal() == .OK, let u = p.url { model.exportFindingReport(program: reportProgram.trimmingCharacters(in: .whitespaces), to: u) }
                         }
-                        Button("Export OASIS SARIF 2.1.0…") {
-                            let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false; p.prompt = "Export SARIF Here"
+                        Button("Export SARIF 2.1.0…") {
+                            let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false; p.prompt = "Export SARIF"
                             if p.runModal() == .OK, let u = p.url { model.exportSARIFReport(program: reportProgram.trimmingCharacters(in: .whitespaces), to: u) }
                         }
                     }
+                    Button("Export Full Case Archive…") {
+                        let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false; p.prompt = "Export Archive"
+                        if p.runModal() == .OK, let u = p.url { model.exportEngagementBundle(to: u) }
+                    }
+                    .disabled(model.session.researchCase == nil)
                 }
-                Button("Export Full Engagement Bundle…") {
-                    let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false; p.prompt = "Export Here"
-                    if p.runModal() == .OK, let u = p.url { model.exportEngagementBundle(to: u) }
-                }.disabled(model.session.researchCase == nil)
-                Text(model.reportStatus).font(.caption).foregroundStyle(acid).textSelection(.enabled)
-                }
-            }.padding(14).background(panel)
-                .id(category)
+
+                if !model.reportStatus.isEmpty {
+                    Text(model.reportStatus)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(WampumPalette.textSecondary)
+                        .textSelection(.enabled)
                 }
             }
-            .frame(minWidth: 380, idealWidth: 460, maxWidth: 580)
-            .background(panel)
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("TOOL RECEIPTS").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(acid)
-                Text("A receipt records what Wampum asked a tool to do. Pin one as case evidence to let a verified result back a Finding.").font(.caption2).foregroundStyle(.secondary)
-                if !model.output.isEmpty { ScrollView { Text(model.output).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 160) }
-                let activeEngagement = model.session.researchCase?.contract.id
-                let visibleReceipts = model.toolReceipts.filter { $0.engagement == activeEngagement }
-                let hiddenCount = model.toolReceipts.count - visibleReceipts.count
-                if let id = activeEngagement { Text("Showing receipts for engagement: \(id)").font(.caption2).foregroundStyle(.secondary) }
-                if hiddenCount > 0 { Text("\(hiddenCount) receipt(s) from other engagements hidden.").font(.caption2).foregroundStyle(.secondary) }
-                List(visibleReceipts.reversed(), id: \.id) { receipt in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("\(receipt.tool) / \(receipt.action) — \(receipt.outcome.rawValue)").font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        if !receipt.targets.isEmpty { Text("targets: \(receipt.targets.joined(separator: ", "))").font(.caption2).foregroundStyle(.secondary) }
-                        Text(receipt.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(3)
-                        Text("decision: \(receipt.operatorDecision?.rawValue ?? "unknown") | version: \(receipt.toolVersion ?? "not recorded") | exit: \(receipt.exitCode.map(String.init) ?? "n/a")")
-                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-                        Text("case contract SHA-256: \(receipt.caseContractSHA256 ?? "unbound")")
-                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-                        Text("result SHA-256: \(receipt.resultSHA256 ?? "not captured")")
-                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-                        if let sourceHash = receipt.sourceReportSHA256 {
-                            Text("source report SHA-256: \(sourceHash)")
-                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+    // MARK: - Right Receipts & Console Drawer
+
+    private var receiptsDrawer: some View {
+        let activeEngagement = model.session.researchCase?.contract.id
+        let visibleReceipts = model.toolReceipts.filter { $0.engagement == activeEngagement }
+        let hiddenCount = model.toolReceipts.count - visibleReceipts.count
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Engagement Receipts")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(WampumPalette.textPrimary)
+                Spacer()
+                StatusPill(text: "\(visibleReceipts.count)", tone: .neutral)
+            }
+
+            if model.running || (model.output != "No check run yet." && !model.output.isEmpty) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("Live Process Output")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(WampumPalette.textSecondary)
+                        Spacer()
+                        if model.running {
+                            ProgressView().controlSize(.mini)
                         }
-                        Button("Pin as Case Evidence") { model.pinToolReceiptAsEvidence(receipt) }
-                            .font(.caption2).disabled(model.session.researchCase == nil)
-                    }.padding(.vertical, 3)
-                }.listStyle(.plain)
-            }.padding(14).frame(minWidth: 320).background(panel)
-        }
-        .sheet(isPresented: $showReadiness) {
-            ReadinessPanel(model: model)
-        }
-        .sheet(isPresented: $model.showDockerConfirmation) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Approve one docker command").font(.title2)
-                if let plan = model.pendingDockerPlan {
-                    Text(([plan.executable.path] + plan.arguments).joined(separator: " ")).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    Text(plan.receipt.targets.isEmpty ? "No network target (local docker action)." : "In-scope targets: \(plan.receipt.targets.joined(separator: ", "))")
-                    Text(DockerControl.assurance).font(.caption).foregroundStyle(.secondary)
-                }
-                HStack { Button("Cancel", action: model.cancelDockerRun); Spacer(); Button("Run This Command", action: model.allowDockerRun).buttonStyle(.borderedProminent) }
-            }.padding(24).frame(width: 680)
-        }
-        .sheet(isPresented: $model.showReconConfirmation) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Approve exact scope-gated command").font(.title2)
-                if let plan = model.pendingReconPlan {
-                    Text(([plan.executable.path] + plan.arguments).joined(separator: " ")).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    Text("Authorized target(s): \(plan.receipt.targets.joined(separator: ", "))")
-                    if let proxy = plan.egressProxy {
-                        Text("Proxychains-NG egress: \(proxy) (strict_chain + proxy_dns)").font(.caption).foregroundStyle(acid)
                     }
-                    Text("Scope-gated against the active RoE contract and run in an owned process group. Raw output is sanitized into review-only leads.").font(.caption).foregroundStyle(.secondary)
+                    ScrollView {
+                        Text(model.output)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(WampumPalette.textSecondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(7)
+                    }
+                    .frame(maxHeight: 130)
+                    .background(WampumPalette.input)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
-                HStack { Button("Cancel", action: model.cancelReconRun); Spacer(); Button("Run This Command", action: model.allowReconRun).buttonStyle(.borderedProminent) }
-            }.padding(24).frame(width: 680)
+            }
+
+            if hiddenCount > 0 {
+                Text("\(hiddenCount) receipt(s) bound to other engagements hidden.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(WampumPalette.textMuted)
+            }
+
+            if visibleReceipts.isEmpty {
+                WorkbenchEmptyState(
+                    icon: "doc.text.magnifyingglass",
+                    title: "No Receipts for Active Case",
+                    detail: "Every approved scan, sweep, OOB poll, or report import records a SHA-256-bound receipt here."
+                )
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(visibleReceipts.reversed(), id: \.id) { receipt in
+                            receiptCard(receipt)
+                        }
+                    }
+                }
+            }
         }
+        .padding(12)
+        .frame(width: 355)
+        .background(WampumPalette.sidebar)
+    }
+
+    private func receiptCard(_ receipt: ToolReceipt) -> some View {
+        let tone: StatusPill.Tone = {
+            switch receipt.outcome {
+            case .succeeded: return .ok
+            case .failed: return .danger
+            case .unknown: return .warn
+            case .planned: return .neutral
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("\(receipt.tool) · \(receipt.action)")
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(WampumPalette.textPrimary)
+                Spacer()
+                StatusPill(text: receipt.outcome.rawValue, tone: tone)
+            }
+            if !receipt.targets.isEmpty {
+                Text(receipt.targets.joined(separator: ", "))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(WampumPalette.accent)
+                    .lineLimit(1)
+            }
+            Text(receipt.detail)
+                .font(.system(size: 11))
+                .foregroundStyle(WampumPalette.textSecondary)
+                .lineLimit(3)
+
+            DisclosureGroup("Custody Hashes") {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Decision: \(receipt.operatorDecision?.rawValue ?? "n/a") · Version: \(receipt.toolVersion ?? "n/a") · Exit: \(receipt.exitCode.map(String.init) ?? "n/a")")
+                    Text("Contract: \(receipt.caseContractSHA256 ?? "unbound")")
+                    Text("Result:   \(receipt.resultSHA256 ?? "none")")
+                    if let src = receipt.sourceReportSHA256 {
+                        Text("Source:   \(src)")
+                    }
+                }
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(WampumPalette.textMuted)
+                .textSelection(.enabled)
+                .padding(.top, 2)
+            }
+            .font(.system(size: 10.5))
+            .foregroundStyle(WampumPalette.textMuted)
+
+            HStack {
+                Spacer()
+                Button("Pin as Host Evidence") {
+                    model.pinToolReceiptAsEvidence(receipt)
+                }
+                .controlSize(.mini)
+                .disabled(model.session.researchCase == nil)
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(WampumPalette.surface)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(WampumPalette.border, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    // MARK: - Command Approval Sheets
+
+    private var dockerApprovalSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Approve Docker Execution").font(.system(size: 16, weight: .semibold))
+            if let plan = model.pendingDockerPlan {
+                WorkbenchCard("Frozen Command", icon: "terminal") {
+                    Text(([plan.executable.path] + plan.arguments).joined(separator: " "))
+                        .font(.system(size: 12, design: .monospaced))
+                        .textSelection(.enabled)
+                    Text(plan.receipt.targets.isEmpty ? "Local container operation" : "Authorized targets: \(plan.receipt.targets.joined(separator: ", "))")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(WampumPalette.textSecondary)
+                }
+            }
+            HStack {
+                Button("Cancel", action: model.cancelDockerRun)
+                Spacer()
+                Button("Execute Command", action: model.allowDockerRun)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 660)
+        .background(WampumPalette.canvas)
+    }
+
+    private var reconApprovalSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Approve Scoped Tool Execution").font(.system(size: 16, weight: .semibold))
+            if let plan = model.pendingReconPlan {
+                WorkbenchCard("Frozen argv", icon: "terminal") {
+                    Text(([plan.executable.path] + plan.arguments).joined(separator: " "))
+                        .font(.system(size: 12, design: .monospaced))
+                        .textSelection(.enabled)
+                    Text("Authorized target(s): \(plan.receipt.targets.joined(separator: ", "))")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(WampumPalette.emerald)
+                    if let proxy = plan.egressProxy {
+                        StatusPill(text: "Proxychains-NG: \(proxy)", tone: .info)
+                    }
+                }
+            }
+            HStack {
+                Button("Cancel", action: model.cancelReconRun)
+                Spacer()
+                Button("Execute Scoped Run", action: model.allowReconRun)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 680)
+        .background(WampumPalette.canvas)
     }
 }

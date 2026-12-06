@@ -1,50 +1,154 @@
 import SwiftUI
 import WorkbenchCore
 
-struct ControllerPanel:View {
-    @ObservedObject var model:WorkbenchModel
-    @ObservedObject var controller:ControllerModel
-    var openBrowser:()->Void
-    init(model:WorkbenchModel,openBrowser:@escaping ()->Void){self.model=model;self.controller=model.controller;self.openBrowser=openBrowser}
-    private func quote(_ value:String)->String{"'"+value.replacingOccurrences(of:"'",with:"'\\''")+"'"}
-    private var helper:String {
-        if Bundle.main.bundleURL.pathExtension=="app" {return Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/WampumController").path}
-        return URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("build/Wampum.app/Contents/MacOS/WampumController").path
+struct ControllerPanel: View {
+    @ObservedObject var model: WorkbenchModel
+    @ObservedObject var controller: ControllerModel
+    var openBrowser: () -> Void
+
+    init(model: WorkbenchModel, openBrowser: @escaping () -> Void) {
+        self.model = model
+        self.controller = model.controller
+        self.openBrowser = openBrowser
     }
-    private var launch:String{quote(helper)+" --state-dir "+quote(model.store.directory.path)}
-    var body:some View {
-        VStack(alignment:.leading,spacing:12) {
-            HStack {Text("ENGAGEMENT CONTROLLER").font(.system(size:20,weight:.bold,design:.monospaced));Spacer();Text(controller.enabled ? "ON / SCOPED":"OFF").foregroundStyle(controller.enabled ? .green:.secondary);Button("Open Browser",action:openBrowser)}
-            Text("Qwen stays the local default. An external MCP client can use this optional connection. Context and observations returned to a controller may reach its model provider. Wampum does not sign you into it.").font(.callout)
-            HStack {Text("Scenario: "+(model.session.lab?.id ?? "General workspace"));Text(controller.owner).foregroundStyle(.secondary);Spacer();if controller.enabled {Button("Revoke & Stop Browser"){controller.revoke(model:model)}}else{Button("Prepare Handoff"){controller.prepare(model:model)};Button("Enable & Share Reviewed Handoff"){controller.enable(model:model)}.disabled(!controller.prepared)}}
-            Text(controller.status).font(.caption).textSelection(.enabled)
-            if controller.enabled{Text(controller.remaining).font(.system(size:12,design:.monospaced))}
-            HSplitView {
-                VStack(alignment:.leading,spacing:8) {
-                    Text("EXACT HANDOFF").font(.caption).foregroundStyle(.secondary)
-                    TextEditor(text:$controller.handoff).font(.system(size:12,design:.monospaced)).disabled(controller.enabled)
-                    Text("Only this reviewed text is initially shared. Editor contents, chat history, screenshots and other scenarios are excluded automatically. Disable and prepare again to change the handoff.").font(.caption2).foregroundStyle(.secondary)
-                    DisclosureGroup("Connect an MCP client") {
-                        Text("Project setup: run python3 scripts/configure-codex.py after building. Start Codex with python3 scripts/codex-wampum.py. Approve the connection when prompted. Sharing stays off until enabled here. Reconnect after a new grant.").font(.caption)
-                        Text("Codex").font(.caption.bold());Text("codex mcp add wampum -- "+launch).font(.system(size:11,design:.monospaced)).textSelection(.enabled)
-                    }
-                }.frame(minWidth:350)
-                VStack(alignment:.leading,spacing:10) {
-                    if controller.observationTicket != nil {
-                        Text("PAGE OBSERVATION / NOT SHARED YET").font(.caption.bold())
-                        TextEditor(text:$controller.observationText).font(.system(size:11,design:.monospaced)).frame(minHeight:140)
-                        HStack {Button("Deny Observation",action:controller.denyObservation);Button("Share This Observation",action:controller.shareObservation)}
-                    }
-                    if controller.checkpointTicket != nil {
-                        Text("PROPOSED CHECKPOINT / NOT SAVED YET").font(.caption.bold())
-                        TextEditor(text:$controller.checkpointText).font(.system(size:11,design:.monospaced)).frame(minHeight:120)
-                        HStack {Button("Deny Checkpoint",action:controller.denyCheckpoint);Button("Accept Into Case Notes"){controller.saveCheckpoint(model:model)}}
-                    }
-                    if model.browser.proposedControllerID != nil {Text("A controller browser action awaits review in Browser. Its exact arguments and the normal Allow/Deny buttons are there.").font(.callout);Button("Review Browser Action",action:openBrowser)}
-                    Spacer()
-                    Text("One controller per connection. 15-minute expiry, 20 action/checkpoint proposals, 120 calls and 256 KB of returned data. Action results are tool outcomes, never automatic grader-pass claims. The helper has no shell, arbitrary-file, or permission-reset tool.").font(.caption).foregroundStyle(.secondary)
-                }.frame(minWidth:350)
+
+    private func quote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private var helper: String {
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            return Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/WampumController").path
+        }
+        return URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("build/Wampum.app/Contents/MacOS/WampumController").path
+    }
+
+    private var launch: String {
+        quote(helper) + " --state-dir " + quote(model.store.directory.path)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "terminal")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(WampumPalette.accent)
+                Text("External MCP Lease Controller")
+                    .font(.system(size: 14, weight: .semibold))
+                StatusPill(
+                    text: controller.enabled ? "Lease Active" : "Disabled",
+                    tone: controller.enabled ? .ok : .neutral
+                )
+                Text(controller.owner)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(WampumPalette.textMuted)
+                Spacer()
+                if controller.enabled {
+                    Button("Revoke Lease & Disconnect") { controller.revoke(model: model) }
+                        .foregroundStyle(WampumPalette.crimson)
+                        .controlSize(.small)
+                } else {
+                    Button("1 · Prepare Handoff") { controller.prepare(model: model) }
+                        .controlSize(.small)
+                    Button("2 · Grant 15-Min Lease") { controller.enable(model: model) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(!controller.prepared)
+                }
+                Button("Open Browser", action: openBrowser)
+                    .controlSize(.small)
             }
-        }.padding(18)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(WampumPalette.sidebar)
+
+            Rectangle().fill(WampumPalette.border).frame(height: 1)
+
+            HSplitView {
+                VStack(alignment: .leading, spacing: 12) {
+                    WorkbenchCard("Frozen Context Handoff", subtitle: controller.status, icon: "doc.plaintext") {
+                        if controller.enabled {
+                            Text(controller.remaining)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(WampumPalette.emerald)
+                        }
+                        DarkTextEditor(
+                            text: $controller.handoff,
+                            placeholder: "Click 'Prepare Handoff' to assemble scope and checkpoint notes for review…",
+                            minHeight: 220
+                        )
+                        .disabled(controller.enabled)
+
+                        DisclosureGroup("MCP Client Registration Command") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("codex mcp add wampum -- " + launch)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(WampumPalette.textPrimary)
+                                    .textSelection(.enabled)
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(WampumPalette.input)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(WampumPalette.textSecondary)
+                    }
+                    Spacer()
+                }
+                .padding(16)
+                .frame(minWidth: 380)
+
+                VStack(alignment: .leading, spacing: 12) {
+                    if controller.observationTicket != nil {
+                        WorkbenchCard("Pending Page Observation Request", icon: "eye") {
+                            DarkTextEditor(text: $controller.observationText, minHeight: 140)
+                            HStack {
+                                Button("Deny", action: controller.denyObservation)
+                                Spacer()
+                                Button("Share Reviewed Snapshot", action: controller.shareObservation)
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
+                    }
+
+                    if controller.checkpointTicket != nil {
+                        WorkbenchCard("Pending Checkpoint Submission", icon: "square.and.pencil") {
+                            DarkTextEditor(text: $controller.checkpointText, minHeight: 120)
+                            HStack {
+                                Button("Deny", action: controller.denyCheckpoint)
+                                Spacer()
+                                Button("Append to Case Notes") { controller.saveCheckpoint(model: model) }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
+                    }
+
+                    if model.browser.proposedControllerID != nil {
+                        WorkbenchCard("Browser Action Pending Approval", icon: "globe") {
+                            Text("An MCP client proposed a browser interaction. Review and approve its arguments in the Browser workspace.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(WampumPalette.textSecondary)
+                            Button("Inspect in Browser", action: openBrowser)
+                                .buttonStyle(.borderedProminent)
+                        }
+                    }
+
+                    if controller.observationTicket == nil && controller.checkpointTicket == nil && model.browser.proposedControllerID == nil {
+                        WorkbenchEmptyState(
+                            icon: "checkmark.shield",
+                            title: "No Pending Controller Requests",
+                            detail: "15-minute lease cap · 20 action proposals · 120 RPC calls · 256 KB response ceiling. Every browser action, observation, and checkpoint pauses here for explicit approval."
+                        )
+                    }
+                }
+                .padding(16)
+                .frame(minWidth: 360)
+            }
+        }
+        .background(WampumPalette.canvas)
     }
 }

@@ -140,6 +140,13 @@ private struct BuildContextManifest {
     @Published var playtestPort=0
     @Published var playtestPatched=false
     @Published var findingAnnotations:[String:FindingAnnotation]=[:]
+    @Published var recentProjects:[String]=[]
+    @Published var showClearHistoryConfirmation=false
+    @Published var showReadinessSheet=false
+    @Published var gymResults:[AdversarialGym.TrialResult]=[]
+    @Published var gymBusy=false
+    @Published var gymStageStatus="Disposable Red/Blue Swarm Gym idle."
+    @Published var gymSelfHealing=true
     let playtestLab=PlaytestLabServer()
     func showConfirmationForReconPlan(_ plan:ReconControl.Plan,caseID:String?,contractHash:String?){
         pendingReconPlan=plan;pendingReconCaseID=caseID;pendingReconContractHash=contractHash;showReconConfirmation=true
@@ -216,7 +223,7 @@ private struct BuildContextManifest {
     private var cachedSweepCredentials: [String: SweepCredentialSecrets] = [:]
     private var credentialStorageBlocked = false
 
-    init(stateDirectory: URL? = nil, ollamaBase: URL = URL(string:"http://127.0.0.1:11434")!) {
+    init(stateDirectory: URL? = nil, ollamaBase: URL = URL(string:"http://127.0.0.1:11434")!, startCleanOnLaunch: Bool = false) {
         let override = ProcessInfo.processInfo.environment["WAMPUM_STATE_DIR"]
         let directory = stateDirectory ?? override.map { URL(fileURLWithPath:$0) } ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("Wampum")
         networkGuard=NetworkGuard(directory:directory)
@@ -228,8 +235,37 @@ private struct BuildContextManifest {
         controller=ControllerModel(directory:directory)
         dockerPath=DockerControl.detect()?.path ?? ""
         do { toolReceipts = try ToolReceiptStore(root:directory).load() } catch { toolReceipts = [] }
+        if let gymData = try? Data(contentsOf: directory.appendingPathComponent("gym-telemetry.json")),
+           let savedGym = try? JSONDecoder().decode([AdversarialGym.TrialResult].self, from: gymData) {
+            gymResults = savedGym
+        }
         integrity=IntegrityModel(directory:directory,initialBaseline:ProcessInfo.processInfo.environment["WAMPUM_INTEGRITY_BASELINE"].map{URL(fileURLWithPath:$0)})
-        do { session = try store.load(); refreshFiles() }
+        recentProjects = Self.loadRecentProjects(from: directory)
+        do {
+            let saved = try store.load()
+            if startCleanOnLaunch {
+                if !saved.project.isEmpty { recordRecentProject(saved.project) }
+                let hasUnsaved = (!saved.file.isEmpty && saved.draft != saved.original) || (saved.editorTabs ?? []).contains(where: \.dirty)
+                if hasUnsaved {
+                    let cpDir = directory.appendingPathComponent("checkpoints")
+                    try? FileManager.default.createDirectory(at: cpDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                    let cpURL = cpDir.appendingPathComponent("\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString).json")
+                    if let encoded = try? JSONEncoder().encode(saved.persistableSession) {
+                        try? encoded.write(to: cpURL, options: .atomic)
+                        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cpURL.path)
+                    }
+                }
+                var fresh = Session()
+                fresh.model = saved.model
+                fresh.context = saved.context
+                session = fresh
+                try? store.save(fresh)
+                try? ScenarioStore(directory: directory).saveGeneral(fresh)
+            } else {
+                session = saved
+                refreshFiles()
+            }
+        }
         catch {
             do { try FileManager.default.copyItem(at:store.directory.appendingPathComponent("session.json"),to:store.directory.appendingPathComponent("recovery-\(UUID().uuidString).json")) }
             catch { persistenceBlocked=true }
@@ -261,13 +297,20 @@ private struct BuildContextManifest {
         do {
             let records=CheckRecordStore(directory:directory)
             if var record=try records.load() {
-                if record.state == .running { record.state = .interrupted;try records.save(record) }
-                lastCheck=record
-                let task=record.taskName.map{"Task: \($0)\n"} ?? ""
-                let source=record.taskSource.map{"Task source: \($0)\n"} ?? ""
-                let network=record.networkDecision.map{"Network mode: \($0)\n"} ?? "Network mode: unknown (legacy check)\n"
-                output="Saved check in \(record.project):\n"+task+source+"$ \(record.command)\n"+network+(try records.output(record))+"\nState: \(record.state.rawValue) / Exit: \(record.exitCode.map(String.init) ?? "unknown")"
-                if record.state == .interrupted {status="Previous check lost its owner and may still be running. Output preserved; nothing was restarted."}
+                let wasRunning = record.state == .running
+                if wasRunning { record.state = .interrupted; try records.save(record) }
+                if startCleanOnLaunch && !wasRunning {
+                    try? records.clear()
+                    lastCheck = nil
+                    output = "No check run yet."
+                } else {
+                    lastCheck=record
+                    let task=record.taskName.map{"Task: \($0)\n"} ?? ""
+                    let source=record.taskSource.map{"Task source: \($0)\n"} ?? ""
+                    let network=record.networkDecision.map{"Network mode: \($0)\n"} ?? "Network mode: unknown (legacy check)\n"
+                    output="Saved check in \(record.project):\n"+task+source+"$ \(record.command)\n"+network+(try records.output(record))+"\nState: \(record.state.rawValue) / Exit: \(record.exitCode.map(String.init) ?? "unknown")"
+                    if record.state == .interrupted {status="Previous check lost its owner and may still be running. Output preserved; nothing was restarted."}
+                }
             }
         } catch {checkRecordBlocked=true;self.error="Saved check evidence is unreadable. Checks are blocked until last-check.json or its log is repaired; existing evidence was preserved."}
         do{privacy=try PrivacyStore(directory:directory).load()}catch{privacyBlocked=true;self.error="Privacy settings could not be read. Requests are blocked until privacy.json is repaired and the app restarted."}
@@ -276,7 +319,11 @@ private struct BuildContextManifest {
     var dirty: Bool { !session.file.isEmpty && session.draft != session.original }
     func persist() { guard !persistenceBlocked else { return };do {
         try persistCurrentSweepCredentials(in: &session)
-        if session.lab != nil { try ScenarioStore(directory:store.directory).save(session) }
+        if session.lab != nil {
+            try ScenarioStore(directory:store.directory).save(session)
+        } else if FileManager.default.fileExists(atPath: store.directory.appendingPathComponent("scenarios/general.json").path) {
+            try? ScenarioStore(directory:store.directory).saveGeneral(session)
+        }
         try store.save(session)
     } catch { self.error = error.localizedDescription } }
 
@@ -471,15 +518,176 @@ private struct BuildContextManifest {
             status = "Closed \(path)." + (documents[index].dirty ? " Discarded draft retained in a checkpoint." : "")
         } catch { self.error = error.localizedDescription }
     }
+    private static func recentProjectsFile(in directory: URL) -> URL {
+        directory.appendingPathComponent("recent-projects.json")
+    }
+
+    private static func isValidProjectDirectory(_ path: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    private static func loadRecentProjects(from directory: URL) -> [String] {
+        let url = recentProjectsFile(in: directory)
+        guard let data = try? Data(contentsOf: url),
+              let list = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        var seen = Set<String>()
+        return list.compactMap { raw in
+            let std = URL(fileURLWithPath: raw).standardizedFileURL.path
+            guard isValidProjectDirectory(std), seen.insert(std).inserted else { return nil }
+            return std
+        }.prefix(10).map { $0 }
+    }
+
+    private func saveRecentProjects() {
+        let url = Self.recentProjectsFile(in: store.directory)
+        guard let data = try? JSONEncoder().encode(recentProjects) else { return }
+        try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    func recordRecentProject(_ path: String) {
+        let std = URL(fileURLWithPath: path).standardizedFileURL.path
+        guard Self.isValidProjectDirectory(std) else { return }
+        recentProjects.removeAll { $0 == std }
+        recentProjects.insert(std, at: 0)
+        if recentProjects.count > 10 { recentProjects = Array(recentProjects.prefix(10)) }
+        saveRecentProjects()
+    }
+
+    func removeRecentProject(_ path: String) {
+        recentProjects.removeAll { $0 == path }
+        saveRecentProjects()
+    }
+
+    func clearRecentProjects() {
+        recentProjects = []
+        try? FileManager.default.removeItem(at: Self.recentProjectsFile(in: store.directory))
+        status = "Cleared recent projects."
+    }
+
+    func openProject(at url: URL) {
+        if busy || running || showRequestReview || showProposal || showPatchReview || browser.connected || browser.busy || browser.disconnecting || controller.enabled {
+            error = "Finish the active run or review before changing projects."
+            return
+        }
+        let standardized = url.standardizedFileURL
+        guard Self.isValidProjectDirectory(standardized.path) else {
+            removeRecentProject(standardized.path)
+            error = "Folder does not exist at \(standardized.path)."
+            return
+        }
+        do {
+            try checkpointSession()
+            let savedModel = session.model
+            let savedContext = session.context
+            buildContextDocuments = nil
+            buildContextManifest = nil
+            var next = Session()
+            next.project = standardized.path
+            next.model = savedModel
+            next.context = savedContext
+            session = next
+            _ = try hydrateSweepCredentials(in: &session)
+            lastCheck = nil
+            try? CheckRecordStore(directory: store.directory).clear()
+            command = ""
+            output = "No check run yet."
+            projectSearchResults = []
+            refreshFiles()
+            recordRecentProject(standardized.path)
+            try? ScenarioStore(directory: store.directory).saveGeneral(session)
+            persist()
+            status = "Project: \(standardized.lastPathComponent)"
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     func chooseProject() {
         let panel=NSOpenPanel();panel.canChooseDirectories=true;panel.canChooseFiles=false;panel.allowsMultipleSelection=false
         if panel.runModal() == .OK, let url=panel.url {
-            if busy || running || showRequestReview || showProposal || showPatchReview || browser.connected || browser.busy || browser.disconnecting || controller.enabled {error="Finish the active run or review before changing projects.";return};do { try checkpointSession(); buildContextDocuments=nil;buildContextManifest=nil; session=Session();session.project=url.path;_ = try hydrateSweepCredentials(in: &session);command="";output="No check run yet.";refreshFiles();persist();status="Project: \(url.lastPathComponent)" } catch { self.error=error.localizedDescription }
+            openProject(at: url)
         }
     }
     func closeProject() {
         if busy || running || showRequestReview || showProposal || showPatchReview || browser.connected || browser.busy || browser.disconnecting || controller.enabled {error="Finish the active run or review before closing the project.";return}
-        do { try checkpointSession(); buildContextDocuments=nil;buildContextManifest=nil; session=Session();_ = try hydrateSweepCredentials(in: &session); files=[]; command=""; output="No check run yet."; persist(); status="Project closed. No project selected." } catch { self.error=error.localizedDescription }
+        do {
+            try checkpointSession()
+            let savedModel = session.model
+            let savedContext = session.context
+            buildContextDocuments=nil;buildContextManifest=nil
+            var empty = Session()
+            empty.model = savedModel
+            empty.context = savedContext
+            session = empty
+            _ = try hydrateSweepCredentials(in: &session)
+            files=[]; command=""; output="No check run yet."
+            projectSearchResults = []
+            lastCheck = nil
+            try? CheckRecordStore(directory: store.directory).clear()
+            try? ScenarioStore(directory: store.directory).saveGeneral(session)
+            persist()
+            status="Project closed. No project selected."
+        } catch { self.error=error.localizedDescription }
+    }
+
+    func clearScenarios() {
+        guard !busy, !running, !browser.connected, !controller.enabled else {
+            error = "Finish active runs and disconnect browser/controller before clearing scenarios."
+            return
+        }
+        do {
+            try ScenarioStore(directory: store.directory).clearAll()
+            labs = []
+            if session.lab != nil {
+                session.lab = nil
+                persist()
+            }
+            status = "Cleared scenario index and saved scenario sessions."
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func clearWorkspaceHistory() {
+        guard !busy, !running, !showRequestReview, !showProposal, !showPatchReview, !browser.connected, !browser.busy, !controller.enabled else {
+            error = "Stop active runs, reviews, and browser connections before clearing workspace history."
+            return
+        }
+        let savedModel = session.model
+        let savedContext = session.context
+        let fm = FileManager.default
+        let root = store.directory
+        for item in ["checkpoints", "scenarios", "file-backups", "patch-backups", "images", "recent-projects.json", "network-events.jsonl", "gym-telemetry.json"] {
+            try? fm.removeItem(at: root.appendingPathComponent(item))
+        }
+        if let contents = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+            for url in contents where url.lastPathComponent.hasPrefix("run-") || url.lastPathComponent.hasPrefix("browser-rejections") || url.lastPathComponent.hasPrefix("browser-capture-") {
+                try? fm.removeItem(at: url)
+            }
+        }
+        try? CheckRecordStore(directory: root).clear()
+        var fresh = Session()
+        fresh.model = savedModel
+        fresh.context = savedContext
+        session = fresh
+        _ = try? hydrateSweepCredentials(in: &session)
+        files = []
+        labs = []
+        recentProjects = []
+        projectSearchResults = []
+        rankedReconLeads = []
+        rankedReconLeadCount = 0
+        gymResults = []
+        networkEvents = []
+        lastCheck = nil
+        command = ""
+        output = "No check run yet."
+        toolStatus = "Ready."
+        persist()
+        status = "Workspace history, sticky folders, scenarios, and checkpoints cleared."
     }
     func refreshFiles() {
         guard !session.project.isEmpty else { return }

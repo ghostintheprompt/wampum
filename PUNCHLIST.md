@@ -6,7 +6,7 @@ Maintain Wampum as a local-first macOS workbench for air-gapped development, sec
 
 ## Completed — Core Workbench & UX
 
-- [x] Categorize Tools into Recon, ARTEX, Access, AI, Wireless, and Findings while keeping active engagement scope, status, and per-engagement receipts visible.
+- [x] Redesign the macOS UI around a unified left navigation rail (`Code`, `Browser`, `Recon`, `ARTEX`, `Access`, `AI Red Team`, `Wireless`, `Findings`, `Integrity`, `Controller`), layered graphite cards (`WorkbenchTheme`), collapsible inspector/receipts drawers, unified auto-detecting report import, clean-launch session handling with `Recent Folders`, and 1-click `Clear Workspace History`.
 - [x] Provide a local Setup & Readiness view reporting binary, corpus, Ollama, Node/Playwright, Docker, UTM, and `sandbox-exec` presence without installing packages or mutating system state.
 - [x] Discover and review named build/test/lint tasks from `Package.swift`, `package.json`, and `Makefile`, revalidating manifests before execution under loopback-by-default networking.
 - [x] Add editor line numbers, syntax coloring (Swift, Python, JavaScript, shell, JSON, Markdown), in-draft search, and bounded workspace search with line navigation.
@@ -27,12 +27,14 @@ Maintain Wampum as a local-first macOS workbench for air-gapped development, sec
 - [x] Standardize `ToolReceipt` metadata (`operatorDecision`, passive `toolVersion`, `exitCode`, `caseContractSHA256`, raw-byte/manifest `resultSHA256`, `sourceReportSHA256`, and `.unknown` transport-loss outcomes).
 - [x] Preserve provenance and claim-meaning distinctions across Markdown (`FindingReport`) and OASIS SARIF 2.1.0 (`SARIFExporter`) with embedded operator CWE, deterministic FIRST.org CVSS v3.1, 39-CWE OWASP Web/API/LLM Top 10 mapping, and disk-verified remediation retest pairing (`REMEDIATED_VERIFIED`).
 - [x] Expose 10 scope-gated and offline tools via the native `WampumMCP` JSON-RPC 2.0 stdio server (`wampum_scope_check`, `wampum_audit_jwt`, `wampum_scan_bundle`, `wampum_audit_headers`, `wampum_calculate_cvss`, `wampum_finding_gate`, `wampum_triage_cname`, `wampum_artex_plan`, `wampum_plan_recon`, `wampum_import_report`).
-- [x] Execute deterministic offline, process, guest-readiness, stdio-MCP, and loopback HTTP verification (`WampumVerify`: 117/117 passed; `scripts/test_document_*.py`: 37/37 passed; release `Wampum.app` signed and verified).
+- [x] Build the Disposable Red/Blue Swarm Gym (`AdversarialGym`) with APFS copy-on-write arena provisioning (`/Volumes/Linux/Wampum-Gym`), 4 escalating live HTTP microservice challenges (`CWE-639`, `CWE-347`, `CWE-22`, `CWE-89`), role-split local Qwen workers, function-scoped Blue remediation patching, and deterministic Functional + Retest Oracles (`4/4` Red exploit proofs and `3/4` full Red+Blue cycles verified live on `qwen3.5-abliterated:9b`).
+- [x] Execute deterministic offline, process, guest-readiness, stdio-MCP, Swarm Gym, and loopback HTTP verification (`WampumVerify`: 138/138 passed; `scripts/test_document_*.py`: 37/37 passed; release `Wampum.app` signed and verified).
+
+- [x] **Live UTM Linux guest run:** Exercised `UTM.app` (`5.0.9-2` / `utmctl`) VM detection, headless start, QEMU guest-agent readiness (`WAMPUM_READY`), `utmctl file push`/`pull` SHA-256 byte-integrity, non-interactive `sudo`, `wampum-wifi-capture.sh --validate` fail-closed hardware gating, and `8812au.ko` (`usb:v0BDAp8812d*`) DKMS installation against `/Volumes/Linux/Wampum-VMs/Kali.utm`.
 
 ## Open — Hardware, VM & External Toolchain Runs
 
-- [ ] **802.11 RF-lab capture run:** Exercise `runWirelessCapture` → Stop → radio-recovery Preflight → staged pcap/manifest pinning end-to-end against an operator-owned AP with Kali UTM and USB adapter attached (`WirelessCaptureLiveTests`).
-- [ ] **Live UTM Linux guest run:** Exercise `UTMRunner` VM detection, resilient start, guest-agent/SSH readiness, and USB probe diagnostics against a live guest (`UTM.app` is currently uninstalled on this host).
+- [ ] **802.11 RF-lab capture run:** Exercise `runWirelessCapture` → Stop → radio-recovery Preflight → staged pcap/manifest pinning end-to-end against an operator-owned AP with the `/Volumes/Linux/Wampum-VMs/Kali.utm` guest and physical `0BDA:8812` USB adapter attached (`WirelessCaptureLiveTests`).
 - [ ] **Authorized staging HTTP run:** Exercise `RequestReplayer`, `BolaSweep`, and temporal authorization-persistence against a non-loopback staging target under an explicit engagement scope (loopback fixture coverage is complete).
 - [ ] **Full Xcode `XCTest` run:** Execute `swift test` across `WorkbenchCoreTests` and `WorkbenchAppTests` once `Xcode.app` (`XCTest.framework`) is installed (`swiftc -parse` and `WampumVerify` pass under Command Line Tools).
 

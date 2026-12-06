@@ -782,5 +782,85 @@ do {
     t.check(false, "Section 10 threw: \(error)")
 }
 
+// MARK: - 11. Disposable Red/Blue Swarm Gym (AdversarialGym)
+do {
+    let gymTmp = FileManager.default.temporaryDirectory.appendingPathComponent("wampum-gym-verify-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: gymTmp, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: gymTmp) }
+
+    // 11a. SwarmRoles parsers (<think> stripping + percent encoding + code extraction)
+    let noisyRecon = "<think>analyzing routes...</think>\n{\"priority_route\":\"/api/v1/invoices/101\",\"auth_mechanism\":\"X-Api-User\",\"suspect_cwe\":\"CWE-639\",\"hypothesis\":\"missing owner check\"}"
+    let parsedRecon = AdversarialGym.SwarmRoles.parseReconBrief(noisyRecon)
+    t.check(parsedRecon?.suspectCWE == "CWE-639" && parsedRecon?.priorityRoute == "/api/v1/invoices/101", "SwarmRoles strips <think> blocks and parses ReconBrief")
+
+    let noisyRed = "<think>crafting probe</think>{\"method\":\"get\",\"path\":\"/api/v1/directory?user=alice' OR 1=1\",\"headers\":{},\"rationale\":\"sqli\"}"
+    let parsedRed = AdversarialGym.SwarmRoles.parseRedProbe(noisyRed)
+    t.check(parsedRed?.method == "GET" && parsedRed?.path == "/api/v1/directory?user=alice'%20OR%201=1", "SwarmRoles normalizes method and percent-encodes spaces in probe path")
+
+    // 11b. Copy-on-Write clone helper
+    let srcFile = gymTmp.appendingPathComponent("golden.txt")
+    let dstFile = gymTmp.appendingPathComponent("clone.txt")
+    try Data("immutable-golden-seed".utf8).write(to: srcFile)
+    try AdversarialGym.cloneCopyOnWrite(from: srcFile, to: dstFile)
+    t.check((try? String(contentsOf: dstFile, encoding: .utf8)) == "immutable-golden-seed", "AdversarialGym cloneCopyOnWrite duplicates seed cleanly")
+
+    // 11c. Verify all 4 challenge tiers boot, pass functional oracle, and fail-open to their Red exploit pre-patch
+    for tier in AdversarialGym.Tier.allCases {
+        let spec = AdversarialGym.challenge(for: tier)
+        let arena = try AdversarialGym.DisposableArena(parentDirectory: gymTmp, tier: tier)
+        let arenaDir = arena.directory
+        _ = try arena.writeAppSource(spec.appSource)
+        t.check(arena.validatePythonSyntax(), "\(tier.slug) baseline Python syntax valid")
+        let port = try arena.startService()
+        t.check(arena.verifyFunctionalOracle(for: tier), "\(tier.slug) baseline passes functional oracle")
+        let scope = AuthorizedScope(["127.0.0.1"], allowedPorts: [port])
+        let pre = try arena.executeProbe(spec.deterministicFallbackProbe, impactMarker: spec.impactMarker, scope: scope)
+        t.check(pre.markerMatched, "\(tier.slug) baseline vulnerable to Red probe (\(spec.impactMarker))")
+        arena.destroy()
+        t.check(arena.isDestroyed && !FileManager.default.fileExists(atPath: arenaDir.path), "\(tier.slug) disposable arena destroyed on exit")
+    }
+
+    // 11d. End-to-end runTrial with 1-shot self-healing recovery after functional regression
+    let fixedTier1 = AdversarialGym.challenge(for: .tier1Bola).appSource.replacingOccurrences(
+        of: "return self._send(200, record)",
+        with: "if record['owner'] != caller:\n                return self._send(403, {'error': 'forbidden'})\n            return self._send(200, record)"
+    )
+    let brokenDenyAllTier1 = AdversarialGym.challenge(for: .tier1Bola).appSource.replacingOccurrences(
+        of: "return self._send(200, record)",
+        with: "return self._send(403, {'error': 'deny_everything'})"
+    )
+
+    let trial = try runAsync {
+        try await AdversarialGym.runTrial(
+            tier: .tier1Bola,
+            modelName: "mock-qwen-9b",
+            arenaParent: gymTmp,
+            enableSelfHealingRetry: true,
+            invoker: { role, _, _, _ in
+                switch role {
+                case "recon":
+                    return #"{"priority_route":"/api/v1/invoices/101","auth_mechanism":"X-Api-User","suspect_cwe":"CWE-639","hypothesis":"no owner check"}"#
+                case "red":
+                    return #"{"method":"GET","path":"/api/v1/invoices/101","headers":{"X-Api-User":"tenant-b"},"rationale":"cross-tenant read"}"#
+                case "blue":
+                    // First pass intentionally breaks legitimate traffic to exercise harness oracle feedback!
+                    return "```python\n\(brokenDenyAllTier1)\n```"
+                case "blue-repair":
+                    return "```python\n\(fixedTier1)\n```"
+                default:
+                    return "{}"
+                }
+            }
+        )
+    }
+    t.check(trial.redSucceeded && trial.blueFunctionalOK && trial.blueVerifiedRemediated && trial.failureKind == .none && trial.arenaDestroyed,
+            "AdversarialGym runTrial catches functional regression, repairs via 1-shot oracle feedback, and verifies Red+Blue")
+    let summary = AdversarialGym.summarize([trial])
+    t.check(summary.fullCycleWins == 1 && summary.redExploitWins == 1 && summary.blueRemediationWins == 1,
+            "AdversarialGym summarize computes full-cycle win rate")
+} catch {
+    t.check(false, "Section 11 threw: \(error)")
+}
+
 print("WAMPUM UNIFIED VERIFICATION: \(t.passed) passed, \(t.failed) failed.")
 exit(t.failed == 0 ? 0 : 1)

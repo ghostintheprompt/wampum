@@ -75,6 +75,35 @@ public struct OllamaClient {
         min(8192,max(1,context-inputEstimate-512))
     }
     public func unload(_ model: String) async throws { _ = try await request("api/generate", body:["model":model,"keep_alive":0]) }
+
+    public func completeWorker(
+        model: String,
+        system: String,
+        user: String,
+        jsonFormat: Bool = false,
+        supportsThinking: Bool = true,
+        maxTokens: Int = 2048,
+        timeout: TimeInterval = 180
+    ) async throws -> String {
+        var body: [String: Any] = [
+            "model": model,
+            "messages": [
+                ["role": "system", "content": system],
+                ["role": "user", "content": user]
+            ],
+            "stream": false,
+            "keep_alive": "5m",
+            "options": [
+                "num_ctx": 8192,
+                "num_predict": maxTokens,
+                "temperature": 0.1
+            ]
+        ]
+        if jsonFormat { body["format"] = "json" }
+        if supportsThinking { body["think"] = false }
+        let raw = try await request("api/chat", body: body, timeout: timeout)
+        return try JSONDecoder().decode(ChatReply.self, from: raw).message.content
+    }
 }
 
 public struct BrowserPlanReply: Decodable {

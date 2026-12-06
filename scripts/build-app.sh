@@ -43,10 +43,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Wampum</string>
 <key>CFBundleDisplayName</key><string>Wampum</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.1</string>
+<key>CFBundleShortVersionString</key><string>2.2.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSAppleEventsUsageDescription</key><string>Wampum uses AppleEvents via utmctl to start, inspect, and manage your authorized UTM Linux wireless capture guest.</string>
 </dict></plist>
 PLIST
 /usr/bin/plutil -replace CFBundleIdentifier -string "${WAMPUM_BUNDLE_ID:-com.ghostintheprompt.wampum}" "$APP/Contents/Info.plist"

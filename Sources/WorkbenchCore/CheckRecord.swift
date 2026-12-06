@@ -40,4 +40,14 @@ public struct CheckRecordStore {
         let handle=try FileHandle(forReadingFrom:log);defer{try? handle.close()}
         return String(decoding:try handle.read(upToCount:131072) ?? Data(),as:UTF8.self)
     }
+    public func clear() throws {
+        let fm = FileManager.default
+        if let existing = try? load() {
+            let log = directory.appendingPathComponent(existing.logName)
+            if fm.fileExists(atPath: log.path) { try? fm.removeItem(at: log) }
+        }
+        if fm.fileExists(atPath: file.path) {
+            try fm.removeItem(at: file)
+        }
+    }
 }

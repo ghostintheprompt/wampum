@@ -29,57 +29,86 @@ struct ResearchCoverageView: View {
         _unit = State(initialValue: state.activeSourceUnit ?? state.contract.requiredUnits.first ?? "")
         _sourcePath = State(initialValue: state.sources.first?.original.canonicalPath ?? "")
     }
+
     private var coverage: [ResearchSourceCoverage] {
         (try? plan?.coverage(contract: state.contract, captures: state.sources, unitID: unit)) ?? []
     }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Source selection and coverage").font(.title2)
-            Text("Select exact extracted-text windows for each required output unit. Save the active unit before requesting its answer. Selected means allocated for inclusion, not read, accepted or verified.").font(.caption)
-            Picker("Required output unit", selection: $unit) {
-                ForEach(state.contract.requiredUnits, id: \.self) { Text($0).tag($0) }
-            }
-            Picker("Captured source", selection: $sourcePath) {
-                ForEach(state.sources, id: \.original.canonicalPath) { source in
-                    Text(source.original.canonicalPath).tag(source.original.canonicalPath)
+            Text("Source Window Allocation").font(.system(size: 16, weight: .semibold))
+
+            HStack(spacing: 12) {
+                Picker("Unit", selection: $unit) {
+                    ForEach(state.contract.requiredUnits, id: \.self) { Text($0).tag($0) }
+                }
+                Picker("Source", selection: $sourcePath) {
+                    ForEach(state.sources, id: \.original.canonicalPath) { source in
+                        Text(source.original.canonicalPath).tag(source.original.canonicalPath)
+                    }
                 }
             }
+
             if let capture = state.sources.first(where: { $0.original.canonicalPath == sourcePath }) {
-                Text("Original SHA256: " + capture.original.sha256).font(.caption).textSelection(.enabled)
                 if let report = coverage.first(where: { $0.sourcePath == sourcePath }) {
-                    Text("This unit: \(report.selectedWindowIndices.count) selected / \(report.omittedWindowIndices.count) omitted windows; \(report.selectedUTF8Bytes) of \(report.totalExtractedUTF8Bytes) extracted UTF-8 bytes.").font(.caption)
-                    Text(report.completeTextExtraction ? "Plain text extraction; allocation still requires substantive review." : "Visual/extraction coverage is not certified. Review the original document.").font(.caption).foregroundStyle(.secondary)
+                    Text("Selected \(report.selectedWindowIndices.count) window(s) (\(report.selectedUTF8Bytes) / \(report.totalExtractedUTF8Bytes) UTF-8 bytes) · SHA-256: \(capture.original.sha256.prefix(16))…")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(WampumPalette.textSecondary)
                 }
-                ForEach(capture.warnings, id: \.self) { Text($0).font(.caption).foregroundStyle(.orange) }
+                ForEach(capture.warnings, id: \.self) {
+                    Text($0).font(.system(size: 11.5)).foregroundStyle(WampumPalette.amber)
+                }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(available[sourcePath] ?? [], id: \.index) { window in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Toggle("Window \(window.index + 1) — UTF-8 bytes [\(window.startUTF8), \(window.endUTF8))", isOn: Binding(
+                            VStack(alignment: .leading, spacing: 6) {
+                                Toggle("Window \(window.index + 1) — bytes [\(window.startUTF8), \(window.endUTF8))", isOn: Binding(
                                     get: { plan?.windows.contains { $0.unitID == unit && $0.sourcePath == sourcePath && $0.windowIndex == window.index } ?? false },
-                                    set: { value in plan?.setSelected(value, unitID: unit, capture: capture, window: window) }))
-                                DisclosureGroup("Inspect exact source text") {
-                                    Text(window.text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                                    Text("SHA256: " + window.sha256).font(.caption2).textSelection(.enabled)
+                                    set: { value in plan?.setSelected(value, unitID: unit, capture: capture, window: window) }
+                                ))
+                                .font(.system(size: 12, weight: .medium))
+
+                                DisclosureGroup("Preview Text") {
+                                    Text(window.text)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.top, 4)
                                 }
-                            }.padding(8).background(Color.secondary.opacity(0.08))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(WampumPalette.textSecondary)
+                            }
+                            .padding(10)
+                            .background(WampumPalette.surface)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(WampumPalette.border, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                     }
                 }
-            } else { Text("No captured sources. Capture a source from the File menu first.") }
-            if let failure { Text(failure).foregroundStyle(.red).font(.caption) }
+            } else {
+                WorkbenchEmptyState(icon: "doc.badge.plus", title: "No Captured Sources", detail: "Capture a source file from the Case menu in the header bar first.")
+            }
+
+            if let failure {
+                Text(failure).foregroundStyle(WampumPalette.crimson).font(.system(size: 12))
+            }
+
             HStack {
                 Button("Cancel") { model.showSourceCoverage = false }
                 Spacer()
-                Text("Other units retain their own selections.").font(.caption)
-                Button("Save Selection and Active Unit") {
+                Button("Save Allocation") {
                     do {
                         guard let plan else { return }
                         try model.applySourcePlan(plan, unitID: unit, expectedRevision: revision)
                         model.showSourceCoverage = false
                     } catch { failure = error.localizedDescription }
-                }.buttonStyle(.borderedProminent).disabled(plan == nil || revision.isEmpty || model.busy || model.showRequestReview)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(plan == nil || revision.isEmpty || model.busy || model.showRequestReview)
             }
-        }.padding(22).frame(width: 900, height: 680)
+        }
+        .padding(20)
+        .frame(minWidth: 760, idealWidth: 860, minHeight: 520, idealHeight: 640)
+        .background(WampumPalette.canvas)
     }
 }
