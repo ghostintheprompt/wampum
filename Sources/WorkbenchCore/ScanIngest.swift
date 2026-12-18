@@ -563,7 +563,7 @@ public enum ScanIngest {
         return candidate
     }
 
-    private static func sanitizedParameterName(_ raw: String) -> String? {
+    static func sanitizedParameterName(_ raw: String) -> String? {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 64 else { return nil }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-[]"))

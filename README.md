@@ -49,9 +49,11 @@ python3 path/to/wampum-engagement-<CASE>-<STAMP>/verify-bundle.py
 
 ## Native MCP Server (`WampumMCP`)
 
-`.build/release/WampumMCP` implements MCP `2025-03-26` over JSON-RPC 2.0 stdio with full JSON Schema `inputSchema` definitions and `CallToolResult` (`content` + `structuredContent` + `isError`) envelopes across 10 tools:
+`.build/release/WampumMCP` implements MCP `2025-03-26` over JSON-RPC 2.0 stdio with full JSON Schema `inputSchema` definitions and `CallToolResult` (`content` + `structuredContent` + `isError`) envelopes across 12 tools:
 
-`wampum_scope_check` · `wampum_audit_jwt` · `wampum_scan_bundle` · `wampum_audit_headers` · `wampum_calculate_cvss` · `wampum_finding_gate` · `wampum_triage_cname` · `wampum_artex_plan` · `wampum_plan_recon` · `wampum_import_report`
+`wampum_scope_check` · `wampum_audit_jwt` · `wampum_scan_bundle` · `wampum_audit_headers` · `wampum_calculate_cvss` · `wampum_finding_gate` · `wampum_triage_cname` · `wampum_artex_plan` · `wampum_plan_recon` · `wampum_import_report` · `wampum_correlate_scans` · `wampum_plan_lead_probes`
+
+Correlation bridge: `wampum_correlate_scans` ingests saved Nuclei, Nmap, ffuf, Katana, and HTTPX output into a normalized, scope-gated corpus and returns graph-chaining paths. `wampum_plan_lead_probes` converts high-priority LEADS (`chainedExposure`, `chainedAccessControl`, `parameterizedLiveSurface`) into scope-checked, redirect-refusing request and BOLA templates. Neither tool executes a probe, creates evidence, or promotes a finding; operator approval remains mandatory.
 
 ---
 
@@ -62,7 +64,7 @@ Requires macOS 14+, Swift 5.9+, and local Ollama. External recon/proxy/VM binari
 ```sh
 scripts/build-app.sh
 codesign --verify --deep --strict build/Wampum.app
-.build/release/WampumVerify                        # 153-check core, MCP, attestation, gym & loopback suite
+.build/release/WampumVerify                        # core, MCP, correlation, attestation, gym & loopback suite
 python3 -m unittest discover -s scripts            # 37-test sandbox-exec worker & independent oracle suite
 open build/Wampum.app
 ```

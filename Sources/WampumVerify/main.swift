@@ -43,6 +43,17 @@ func makeJWT(header: [String: Any], payload: [String: Any], sig: String = "c2ln"
     return "\(try b64url(header)).\(try b64url(payload)).\(sig)"
 }
 
+func mcpCallLine(id: Int, name: String, arguments: [String: Any]) throws -> String {
+    let object: [String: Any] = [
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": ["name": name, "arguments": arguments]
+    ]
+    let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    return String(decoding: data, as: UTF8.self)
+}
+
 func runAsync<T>(_ block: @escaping @Sendable () async throws -> T) throws -> T {
     let sem = DispatchSemaphore(value: 0)
     let box = ResultBox<T>()
@@ -669,6 +680,25 @@ do {
         let inPipe = Pipe(); let outPipe = Pipe()
         proc.standardInput = inPipe; proc.standardOutput = outPipe; proc.standardError = FileHandle.nullDevice
         try proc.run()
+        let nmapXML = #"<?xml version="1.0"?><nmaprun><host><status state="up"/><address addr="203.0.113.10" addrtype="ipv4"/><hostnames><hostname name="api.client.test" type="user"/></hostnames><ports><port protocol="tcp" portid="8443"><state state="open"/><service name="https" product="nginx"/></port></ports></host></nmaprun>"#
+        let httpxJSONL = #"{"url":"https://api.client.test:8443/api/v2/orders/12345","status_code":200,"content_length":512}"#
+        let katanaJSONL = #"{"request":{"endpoint":"https://api.client.test:8443/api/v2/orders/12345","method":"GET"},"response":{"status_code":200}}"#
+        let ffufJSON = #"{"results":[{"url":"https://api.client.test:8443/admin","status":403,"length":90,"input":{"FUZZ":"admin"}}]}"#
+        let nucleiJSONL = #"{"template-id":"weak-auth","matched-at":"https://api.client.test:8443/api/v2/orders/12345","info":{"name":"Weak auth","severity":"low"}}"#
+        let correlationSources: [[String: Any]] = [
+            ["tool": "nmap", "content": nmapXML],
+            ["tool": "httpx", "content": httpxJSONL],
+            ["tool": "katana", "content": katanaJSONL],
+            ["tool": "ffuf", "content": ffufJSON],
+            ["tool": "nuclei", "content": nucleiJSONL]
+        ]
+        let correlationArgs: [String: Any] = [
+            "allowed_domains": ["api.client.test"],
+            "allowed_ports": [8443],
+            "sources": correlationSources
+        ]
+        var planArgs = correlationArgs
+        planArgs["max_leads"] = 10
         let requests = [
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
             #"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
@@ -676,20 +706,95 @@ do {
             #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"wampum_calculate_cvss","arguments":{"vector":"CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N","cwe":"CWE-639"}}}"#,
             #"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"wampum_audit_headers","arguments":{"status":200,"is_https":true,"headers":{"Access-Control-Allow-Origin":"*","Access-Control-Allow-Credentials":"true"}}}}"#,
             #"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"wampum_finding_gate","arguments":{"claim":"CRITICAL CVSS 9.8 guaranteed account takeover!"}}}"#,
-            #"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"wampum_artex_plan","arguments":{"allowed_domains":["api.client.test"]}}}"#
+            #"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"wampum_artex_plan","arguments":{"allowed_domains":["api.client.test"]}}}"#,
+            try mcpCallLine(id: 8, name: "wampum_correlate_scans", arguments: correlationArgs),
+            try mcpCallLine(id: 9, name: "wampum_plan_lead_probes", arguments: planArgs)
         ].joined(separator: "\n") + "\n"
         try inPipe.fileHandleForWriting.write(contentsOf: Data(requests.utf8))
         try inPipe.fileHandleForWriting.close()
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         let outStr = String(decoding: outData, as: UTF8.self)
-        t.check(proc.terminationStatus == 0 && outStr.contains("\"WampumMCP\"") && outStr.contains("\"wampum_artex_plan\"") && outStr.contains("\"HDR-CORS\"") && outStr.contains("\"blocked\":true") && outStr.contains("\"allowed\":false") && outStr.contains("6.5"), "WampumMCP stdio server executes all 10 pro tool surfaces")
+        t.check(proc.terminationStatus == 0 && outStr.contains("\"WampumMCP\"") && outStr.contains("\"wampum_artex_plan\"") && outStr.contains("\"wampum_correlate_scans\"") && outStr.contains("\"wampum_plan_lead_probes\"") && outStr.contains("\"HDR-CORS\"") && outStr.contains("\"blocked\":true") && outStr.contains("\"allowed\":false") && outStr.contains("6.5") && outStr.contains("\"chainedExposure\"") && outStr.contains("\"redirect_policy\":\"refuse\"") && outStr.contains("\"auto_execute\":false"), "WampumMCP stdio server executes all 12 pro tool surfaces")
         t.check(outStr.contains("\"inputSchema\"") && outStr.contains("\"content\"") && outStr.contains("\"structuredContent\"") && outStr.contains("\"isError\""), "WampumMCP emits MCP 2025-03-26 inputSchema and CallToolResult content envelope")
     } else {
         t.check(false, "WampumMCP binary missing at .build/debug/WampumMCP")
     }
 } catch {
     t.check(false, "Section 9 threw: \(error)")
+}
+
+// 9b. Correlation LEAD -> operator-reviewable probe templates
+do {
+    let scope = AuthorizedScope(["api.client.test"], allowedPorts: [8443])
+    let endpoint = ScanEndpoint(
+        host: "api.client.test",
+        scheme: "https",
+        port: 8443,
+        pathShape: "/api/v2/orders/{redacted}",
+        methods: ["GET"],
+        statusCodes: [200],
+        sources: [.httpx, .katana, .nuclei]
+    )
+    let parameters = [
+        ScanParameter(host: "api.client.test", scheme: "https", port: 8443,
+                      pathShape: endpoint.pathShape, name: "orderId", location: .path, sources: [.katana]),
+        ScanParameter(host: "api.client.test", scheme: "https", port: 8443,
+                      pathShape: endpoint.pathShape, name: "access_token", location: .query, sources: [.katana])
+    ]
+    let finding = ScanFinding(
+        host: "api.client.test", scheme: "https", port: 8443,
+        pathShape: endpoint.pathShape, templateID: "weak-auth", name: "Weak auth",
+        severity: .low, source: .nuclei
+    )
+    let service = ScanService(
+        host: "api.client.test", address: "203.0.113.10", port: 8443, proto: "tcp",
+        state: "open", service: "https", product: "nginx", sources: [.nmap]
+    )
+    let corpus = ScanCorpus(
+        assets: [ScanAsset(host: "api.client.test", sources: [.nmap, .httpx, .katana, .nuclei])],
+        services: [service], endpoints: [endpoint], parameters: parameters, findings: [finding]
+    )
+    let plan = try LeadProbePlanner.plan(corpus: corpus, scope: scope)
+    t.check(plan.leads.contains { $0.ruleID == "chainedExposure" }, "correlation planner emits chainedExposure lead")
+    t.check(plan.leads.allSatisfy { !$0.autoExecute && $0.requiresOperatorApproval && !$0.createsEvidence && !$0.promotesFindings }, "correlation probes remain lead-only planning artifacts")
+    t.check(plan.autoExecute == false && plan.requiresOperatorApproval && plan.redirectPolicy == "refuse", "correlation plan requires approval and refuses redirects")
+
+    if let lead = plan.leads.first(where: { $0.ruleID == "chainedExposure" }) {
+        let material = lead.request.redactedReceiptMaterial(headersByLabel: [
+            "owner": ["Authorization": "Bearer TOPSECRET", "Cookie": "session=TOPSECRET"]
+        ])
+        let materialData = try JSONSerialization.data(withJSONObject: material, options: [.sortedKeys])
+        let materialText = String(decoding: materialData, as: UTF8.self)
+        t.check(!materialText.contains("TOPSECRET") && materialText.contains("Authorization") && materialText.contains("Cookie"), "probe receipt material redacts credential values but records header names")
+        t.check(try lead.request.redactedReceiptSHA256(headersByLabel: ["owner": ["Authorization": "Bearer TOPSECRET"]]).count == 64, "probe receipt SHA-256 is stable and credential-free")
+        t.check(lead.request.followRedirects == false, "probe template refuses redirects")
+        if let bola = lead.bola {
+            let cells = try BolaSweep.plan(
+                template: bola,
+                objectIDs: ["1", "2"],
+                ownedObjectIDsByLabel: ["owner": ["1"]],
+                scope: scope
+            )
+            t.check(cells.count == 6 && cells.allSatisfy { $0.url.contains("api.client.test") }, "BOLA bridge materializes scoped identity/object cells")
+        } else {
+            t.check(false, "correlation lead should expose a BOLA probe template")
+        }
+    } else {
+        t.check(false, "correlation planner should emit a chainedExposure lead")
+    }
+
+    t.checkThrows(
+        try LeadProbePlanner.plan(corpus: corpus, scope: AuthorizedScope(["other.test"], allowedPorts: [8443])),
+        "correlation probe planning fails closed outside AuthorizedScope"
+    )
+
+    var artex = ArtexWorkflow.DualGraphState()
+    let intents = artex.ingestLeadProbes(plan, scope: scope)
+    t.check(!intents.isEmpty && intents.allSatisfy { $0.state == .awaitingApproval || $0.state == .blockedByPolicy }, "ARTEX bridge proposes review-only lead intents")
+    t.check(intents.allSatisfy { $0.state != .approvedForExecution && $0.state != .completed }, "ARTEX bridge never auto-approves or completes lead intents")
+} catch {
+    t.check(false, "Section 9b threw: \(error)")
 }
 
 // 10. Live Loopback Authenticated HTTP Workflows (RequestReplayer, Identity Matrix, BOLA Sweep, Temporal Recheck, Redirect Refusal, Unknown Transport Outcome)

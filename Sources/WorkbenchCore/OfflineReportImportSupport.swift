@@ -86,7 +86,7 @@ enum OfflineReportImportSupport {
         return status
     }
 
-    private static func sanitizedPathShape(_ encodedPath: String, source: String, line: Int) throws -> String {
+    static func sanitizedPathShape(_ encodedPath: String, source: String, line: Int) throws -> String {
         guard encodedPath.utf8.count <= 4_096 else { return "/{redacted}" }
         let sensitiveLabels: Set<String> = [
             "auth", "authorization", "code", "credential", "credentials", "jwt",
