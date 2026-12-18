@@ -29,17 +29,19 @@ Named after finding wampum in the mud and reeds near Kennedy Airport growing up.
 | **Access, Headers & Offline Audit** (`RequestReplayer`, `BolaSweep`) | Non-redirecting cross-tenant `BolaSweep` and `RequestReplayer` matrices (reusable headers in macOS Keychain via non-blocking `kSecUseAuthenticationUISkip`), temporal revocation rechecks, CNAME takeover triage, `JWTInspector`, `BundleExposureScanner`, `PassiveHTTPHeaderAuditor` (paste or scoped `GET` + `hostReceipt` pin), and a 1-click loopback `PlaytestLabServer`. |
 | **802.11 Wireless Capture** (`UTMControl`, `GuestReadiness`) | Manages Linux UTM guests (`utmctl` AppleEvents or `SSHRunner`), verifies USB `VID:PID` (`8812au`) and managed-mode recovery, enforces channel/BSSID RoE locks, and validates SHA-256 `.cap` manifests before pinning. |
 | **AI Probes & Red/Blue Swarm Gym** (`AdversarialGym`, `AIRedTeam`) | Endpoint discovery, prompt-injection/RAG/agency boundary suites, and a disposable Swarm Gym (preferring APFS copy-on-write arenas on `/Volumes/Linux/Wampum-Gym`) running role-split local workers (`Surface Triage → Red Probe → Function-Scoped Blue Patch → Functional & Retest Oracles`) across live `CWE-639`, `CWE-347`, `CWE-22`, and `CWE-89` services. |
-| **Findings, Retest & Attestation** (`FindingReport`, `EngagementAttestation`) | In-app evidence-to-claim promotion, deterministic FIRST.org `CVSS v3.1`, 39-CWE OWASP Web 2021 / API 2023 / LLM 2025 mapping, scoped remediation retest pairing (`REMEDIATED_VERIFIED`), OASIS `SARIF 2.1.0`, and `Ed25519` + RFC 6962 Merkle-signed archives. |
+| **Findings, Retest & Attestation** (`FindingReport`, `EngagementAttestation`) | In-app evidence-to-claim promotion, deterministic FIRST.org `CVSS v3.1`, 39-CWE OWASP Web 2021 / API 2023 / LLM 2025 mapping, scoped remediation retest pairing (`REMEDIATED_VERIFIED`), strict OASIS `SARIF 2.1.0` with partial fingerprints and embedded `hostReceipt` SHA-256 digests, sanitized Markdown/HTML narratives with curl reproductions, and `Ed25519` + RFC 6962 Merkle-signed archives. |
 
 ---
 
 ## Cryptographic Bundle Attestation (`wampum-attestation/v1`)
 
-Exported report and engagement archives include `attestation.sig.json` and a zero-dependency offline verifier (`verify-bundle.py`, pure Python 3 stdlib implementing RFC 8032 extended twisted Edwards verification + RFC 6962 Merkle recomputation):
+Exported report and engagement archives include `report.md`, `report.html`, `report.sarif.json`, `attestation.sig.json`, and a zero-dependency offline verifier (`verify-bundle.py`, pure Python 3 stdlib implementing RFC 8032 extended twisted Edwards verification + RFC 6962 Merkle recomputation + SARIF 2.1.0 structural validation):
 
 - **Signature:** `Ed25519-RFC8032` (`CryptoKit.Curve25519.Signing`, Keychain-backed operator seed) over canonical sorted-key UTF-8 `Payload`.
 - **Evidence Tree:** Second-preimage-resistant RFC 6962 binary Merkle root (`SHA256(0x00 || leaf)` for leaves, `SHA256(0x01 || left || right)` for internal nodes) verified byte-for-byte against `evidence/<id>-<file>`.
 - **Receipt Chain & Posture:** Sequential `SHA-256` hash chain (`H_0 = 0^32`) over ordered `ToolReceipt` records plus `AssurancePosture` (`cloudEgressBytes`, `scopedExecutions`, `policyBlocks`, `verifiedHostReceipts`, `promotedFindings`, `verifiedRetests`).
+- **Report Bindings:** Signed SHA-256 digests cover `report.md`, `report.html`, and `report.sarif.json`. The verifier rejects missing or tampered report files and validates SARIF `2.1.0` runs, rules, `ruleIndex`, `partialFingerprints`, CWE/OWASP properties, and embedded host receipt digests.
+- **Repository Verifier:** `scripts/verify-bundle.py` is the source-of-truth verifier embedded into exported bundles; unit tests assert the embedded script stays byte-identical.
 
 ```sh
 python3 path/to/wampum-engagement-<CASE>-<STAMP>/verify-bundle.py

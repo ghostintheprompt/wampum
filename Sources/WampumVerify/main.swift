@@ -646,6 +646,27 @@ do {
     )
     let sarifText = String(decoding: sarifBytes, as: UTF8.self)
     t.check(sarifText.contains("\"REMEDIATED_VERIFIED\"") && sarifText.contains("\"excludedHypothesesCount\" : 4") && !sarifText.contains("provenanceAssurance"), "SARIF 2.1.0 embeds verified retest and excluded hypotheses without CYA disclaimers")
+    if let sarifObject = try? JSONSerialization.jsonObject(with: sarifBytes) as? [String: Any],
+       let runs = sarifObject["runs"] as? [[String: Any]],
+       let run = runs.first,
+       let tool = run["tool"] as? [String: Any],
+       let driver = tool["driver"] as? [String: Any],
+       let rules = driver["rules"] as? [[String: Any]],
+       let results = run["results"] as? [[String: Any]],
+       let result = results.first,
+       let fingerprints = result["partialFingerprints"] as? [String: String],
+       let properties = result["properties"] as? [String: Any],
+       let hostReceipts = properties["hostReceipts"] as? [[String: Any]] {
+        let hostSHA = hostReceipts.compactMap { $0["sha256"] as? String }
+        t.check(sarifObject["version"] as? String == "2.1.0" && !rules.isEmpty && result["ruleIndex"] as? Int == 0,
+                "SARIF 2.1.0 has versioned runs, rules, and ruleIndex")
+        t.check(fingerprints["contractSha256"] == cHash && fingerprints["hostReceiptsSha256"]?.count == 64 && fingerprints["primaryReceiptSha256"] == evHost.sha256,
+                "SARIF partialFingerprints bind contract, primary receipt, and aggregate host receipts")
+        t.check(hostSHA == [evHost.sha256] && (properties["cwe"] as? String) == "CWE-639" && (properties["owaspAPI2023"] as? String)?.isEmpty == false,
+                "SARIF embeds hostReceipt SHA-256 and CWE/OWASP mappings")
+    } else {
+        t.check(false, "SARIF structural fields parse")
+    }
 
     // Tamper with retest file on disk -> REMEDIATED_VERIFIED must NOT be granted
     try Data("TAMPERED".utf8).write(to: retestFile)
@@ -1181,6 +1202,7 @@ do {
     let anns = ["CLM-001": FindingAnnotation(factID: "CLM-001", cwe: "CWE-639", cvssVector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N", retestEvidenceID: "ev-ret-1")]
     let report = try FindingReport.generate(ledger: ledger, caseID: caseID, contractHash: cHash, program: "Sovereign Assurance Eval", annotations: anns)
     t.check(report.findings.count == 1 && report.findings[0].remediationStatus == "REMEDIATED_VERIFIED", "FindingReport marks retested claim REMEDIATED_VERIFIED")
+    let sarifData = try SARIFExporter.generate(report: report, contractHash: cHash, ledger: ledger, annotations: anns)
 
     let receipt = ToolReceipt(tool: "bola-sweep", action: "sweep", targets: ["127.0.0.1"], argument: "GET", outcome: .succeeded, detail: "ok")
     let privKey = Curve25519.Signing.PrivateKey()
@@ -1191,6 +1213,7 @@ do {
         ledger: ledger,
         receipts: [receipt],
         modelIdentifier: "qwen3.5:9b",
+        sarif: sarifData,
         privateKey: privKey
     )
     t.check(signed.payload.posture.cloudEgressBytes == 0 && signed.payload.posture.promotedFindings == 1 && signed.payload.posture.verifiedRetests == 1,
@@ -1198,6 +1221,8 @@ do {
 
     // Write bundle files matching exportEngagementBundle layout
     try Data(report.markdown.utf8).write(to: bundleDir.appendingPathComponent("report.md"))
+    try Data(report.html.utf8).write(to: bundleDir.appendingPathComponent("report.html"))
+    try sarifData.write(to: bundleDir.appendingPathComponent("report.sarif.json"))
     let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys, .prettyPrinted]
     try enc.encode(signed).write(to: bundleDir.appendingPathComponent("attestation.sig.json"))
     let pyURL = bundleDir.appendingPathComponent("verify-bundle.py")
@@ -1207,6 +1232,8 @@ do {
 
     let swiftVerify = try EngagementAttestation.verify(signed, bundleDirectory: bundleDir)
     t.check(swiftVerify.valid && swiftVerify.evidenceVerifiedOnDisk == 2, "CryptoKit EngagementAttestation.verify validates Ed25519 + RFC 6962 Merkle + disk bytes")
+    t.check(signed.payload.reportSARIFSHA256 == EngagementAttestation.sha256Hex(sarifData) && signed.payload.reportHTMLSHA256 == EngagementAttestation.sha256Hex(Data(report.html.utf8)),
+            "attestation binds report.sarif.json and report.html SHA-256 digests")
 
     // Run zero-dependency portable Python 3 RFC 8032 + RFC 6962 verifier against the bundle!
     let pyProc = Process()
@@ -1215,7 +1242,14 @@ do {
     let pyPipe = Pipe(); pyProc.standardOutput = pyPipe; pyProc.standardError = pyPipe
     try pyProc.run(); pyProc.waitUntilExit()
     let pyOut = String(decoding: pyPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    t.check(pyProc.terminationStatus == 0 && pyOut.contains("VERIFIED:"), "Portable pure-Python RFC 8032 Ed25519 + RFC 6962 Merkle verifier validates signed bundle")
+    t.check(pyProc.terminationStatus == 0 && pyOut.contains("VERIFIED:") && pyOut.contains("SARIF 2.1.0 structurally valid"), "Portable pure-Python verifier validates Ed25519, RFC 6962 Merkle, HTML/SARIF hashes, and SARIF structure")
+
+    // Tamper with SARIF on disk -> Swift attestation must reject the signed SARIF binding.
+    var tamperedSARIF = sarifData
+    tamperedSARIF[0] ^= 0xFF
+    try tamperedSARIF.write(to: bundleDir.appendingPathComponent("report.sarif.json"))
+    t.checkThrows(try EngagementAttestation.verify(signed, bundleDirectory: bundleDir), "attestation rejects tampered report.sarif.json")
+    try sarifData.write(to: bundleDir.appendingPathComponent("report.sarif.json"))
 
     // Flip 1 byte in bundled evidence -> BOTH Swift and Python verifiers must reject!
     var corrupted = rawCapture; corrupted[0] ^= 0xFF

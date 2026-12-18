@@ -46,6 +46,11 @@ final class ReportAppTests: XCTestCase {
         let mdURL = bundle.appendingPathComponent("report.md")
         XCTAssertTrue(FileManager.default.fileExists(atPath: mdURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.appendingPathComponent("report.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.appendingPathComponent("report.html").path))
+        let sarifURL = bundle.appendingPathComponent("report.sarif.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sarifURL.path))
+        let sarif = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: sarifURL)) as? [String: Any])
+        XCTAssertEqual(sarif["version"] as? String, "2.1.0")
         // The verified receipt was copied into the bundle.
         XCTAssertTrue(FileManager.default.fileExists(atPath: bundle.appendingPathComponent("evidence/cap-1-capture.jpg").path))
 
