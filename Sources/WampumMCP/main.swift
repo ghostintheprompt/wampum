@@ -1,110 +1,8 @@
 import Foundation
 import WorkbenchCore
 
-private let scopeProperties: [String: Any] = [
-    "allowed_domains": ["type": "array", "items": ["type": "string"], "description": "Authorized domains or *.wildcard patterns."],
-    "allowed_cidrs": ["type": "array", "items": ["type": "string"], "description": "Authorized IPv4/IPv6 CIDR blocks."],
-    "allowed_ports": ["type": "array", "items": ["type": "integer"], "description": "Authorized TCP/UDP ports (empty = any standard port)."],
-    "excluded_paths": ["type": "array", "items": ["type": "string"], "description": "Path prefixes excluded by RoE."],
-    "valid_from": ["type": "string", "description": "Optional ISO-8601 start timestamp."],
-    "valid_until": ["type": "string", "description": "Optional ISO-8601 expiration timestamp."]
-]
-
-private func schema(_ props: [String: Any], required: [String] = [], includeScope: Bool = false) -> [String: Any] {
-    var merged = includeScope ? scopeProperties : [:]
-    for (k, v) in props { merged[k] = v }
-    var out: [String: Any] = ["type": "object", "properties": merged]
-    if !required.isEmpty { out["required"] = required }
-    return out
-}
-
 /// Native Swift JSON-RPC 2.0 stdio MCP server exposing Wampum's scope-gated and offline security tools.
-let toolDefinitions: [[String: Any]] = [
-    [
-        "name": "wampum_scope_check",
-        "description": "Authorize a target URL/host/port/path against an RoE scope, CIDR/port/path rules, and protected government TLD gate.",
-        "inputSchema": schema([
-            "target": ["type": "string", "description": "Target URL or hostname to evaluate."],
-            "port": ["type": "integer", "description": "Optional explicit port override."],
-            "path": ["type": "string", "description": "Optional explicit URL path override."]
-        ], required: ["target"], includeScope: true)
-    ],
-    [
-        "name": "wampum_audit_jwt",
-        "description": "Offline JWT header, claim, key-header (jku/x5u/jwk/x5c/kid), and clock-skew analyzer (claim values redacted).",
-        "inputSchema": schema([
-            "token": ["type": "string", "description": "Compact three-part JWT string."]
-        ], required: ["token"])
-    ],
-    [
-        "name": "wampum_scan_bundle",
-        "description": "Offline JS/HTTP bundle exposure scanner (credentials redacted, sourcemaps, stack traces, debug flags, GraphQL, internal hosts).",
-        "inputSchema": schema([
-            "content": ["type": "string", "description": "JavaScript bundle, HTML body, or config snippet."]
-        ], required: ["content"])
-    ],
-    [
-        "name": "wampum_audit_headers",
-        "description": "Passive HTTP response security-header, wildcard-CORS, cookie-flag, banner, and redirect auditor.",
-        "inputSchema": schema([
-            "status": ["type": "integer", "description": "HTTP status code (default 200)."],
-            "headers": ["type": "object", "additionalProperties": ["type": "string"], "description": "Response header map."],
-            "is_https": ["type": "boolean", "description": "Whether the response arrived over HTTPS (default true)."]
-        ], required: ["headers"])
-    ],
-    [
-        "name": "wampum_calculate_cvss",
-        "description": "Deterministic FIRST.org CVSS v3.1 Base Score calculator and 39-CWE OWASP Web/API/LLM Top 10 mapper.",
-        "inputSchema": schema([
-            "vector": ["type": "string", "description": "CVSS:3.1 vector string."],
-            "cwe": ["type": "string", "description": "CWE identifier (e.g. CWE-639)."]
-        ], required: ["vector"])
-    ],
-    [
-        "name": "wampum_finding_gate",
-        "description": "Deterministic security-claim lint checking premature severity, self-assigned CVEs, invented taxonomy, and unbacked impact claims.",
-        "inputSchema": schema([
-            "claim": ["type": "string", "description": "Candidate security claim or report paragraph."]
-        ], required: ["claim"])
-    ],
-    [
-        "name": "wampum_triage_cname",
-        "description": "Classify dangling CNAME reclaimability vs non-reclaimable DNS hygiene.",
-        "inputSchema": schema([
-            "subdomain": ["type": "string", "description": "In-scope subdomain pointing to a CNAME."],
-            "cname_target": ["type": "string", "description": "Target hostname of the CNAME record."],
-            "nxdomain": ["type": "boolean", "description": "Whether the CNAME target currently returns NXDOMAIN."]
-        ], required: ["subdomain", "cname_target"])
-    ],
-    [
-        "name": "wampum_artex_plan",
-        "description": "Derive deduplicated, noise-governed 5-stage exploration intents from RoE scope and discovered assets without executing binaries.",
-        "inputSchema": schema([
-            "http_origins": ["type": "array", "items": ["type": "string"], "description": "Known in-scope HTTP(S) origins."],
-            "endpoint_shapes": ["type": "array", "items": ["type": "string"], "description": "Known parameterized endpoint templates."],
-            "max_intents": ["type": "integer", "description": "Maximum proposed intents (default 20)."],
-            "max_noise": ["type": "integer", "description": "Maximum noise budget units (default 40)."]
-        ], includeScope: true)
-    ],
-    [
-        "name": "wampum_plan_recon",
-        "description": "Build and validate a fail-closed scope-gated CLI command plan (nmap, ffuf, subfinder, gau, httpx, katana, nuclei, dalfox, sqlmap) without executing it.",
-        "inputSchema": schema([
-            "tool": ["type": "string", "description": "CLI tool name (nmap, ffuf, subfinder, gau, httpx, katana, nuclei, dalfox, sqlmap)."],
-            "target": ["type": "string", "description": "Single authorized target host or URL."],
-            "extra_args": ["type": "array", "items": ["type": "string"], "description": "Optional policy-validated CLI flags."],
-            "template_path": ["type": "string", "description": "Optional Nuclei template path."]
-        ], required: ["tool", "target"], includeScope: true)
-    ],
-    [
-        "name": "wampum_import_report",
-        "description": "Validate and sanitize saved recon/proxy output (gau, httpx, nuclei, katana, dalfox, ffuf, nmap, semgrep, caido, mitmproxy) against RoE scope.",
-        "inputSchema": schema([
-            "format": ["type": "string", "description": "Report format identifier."],
-            "content": ["type": "string", "description": "Raw report file text."]
-        ], required: ["format", "content"], includeScope: true)
-    ]
-]
+let toolDefinitions: [[String: Any]] = WampumMCPToolCatalog.jsonDefinitions
 
 func writeJSON(_ dict: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]) else { return }
@@ -120,6 +18,27 @@ func makeScope(from args: [String: Any]) -> AuthorizedScope {
     let validFrom = args["valid_from"] as? String
     let validUntil = args["valid_until"] as? String
     return AuthorizedScope(hosts, allowedCIDRs: cidrs, allowedPorts: ports, excludedPaths: excluded, validFrom: validFrom, validUntil: validUntil)
+}
+
+func scanSources(from args: [String: Any]) throws -> [ScanSource] {
+    guard let raw = args["sources"] as? [[String: Any]], !raw.isEmpty else {
+        throw WorkbenchError.invalid("sources must be a non-empty array.")
+    }
+    return try raw.map { item in
+        guard let toolName = (item["tool"] as? String)?.lowercased(),
+              let tool = ScanSourceTool(rawValue: toolName) else {
+            throw WorkbenchError.invalid("Each source needs a tool of nuclei, nmap, ffuf, katana, or httpx.")
+        }
+        guard let content = item["content"] as? String else {
+            throw WorkbenchError.invalid("Each source needs raw saved output content.")
+        }
+        return ScanSource(tool: tool, data: Data(content.utf8), label: (item["label"] as? String) ?? "")
+    }
+}
+
+func jsonObject<T: Encodable>(_ value: T) throws -> Any {
+    let data = try JSONEncoder().encode(value)
+    return try JSONSerialization.jsonObject(with: data)
 }
 
 while let line = readLine() {
@@ -326,32 +245,49 @@ while let line = readLine() {
                 }
                 resultPayload = ["ok": true, "format": format, "sanitized_records": count, "source_sha256": sourceHash]
 
+            case "wampum_correlate_scans":
+                let scope = makeScope(from: args)
+                try scope.validate()
+                let sources = try scanSources(from: args)
+                let corpus = try ScanIngest.corpus(from: sources, scope: scope)
+                let report = AttackPathCorrelation.correlate(corpus)
+                resultPayload = [
+                    "ok": true,
+                    "hosts": corpus.allHosts.count,
+                    "observations": corpus.observationCount,
+                    "source_count": sources.count,
+                    "correlation": try jsonObject(report)
+                ]
+
+            case "wampum_plan_lead_probes":
+                let scope = makeScope(from: args)
+                try scope.validate()
+                let sources = try scanSources(from: args)
+                let corpus = try ScanIngest.corpus(from: sources, scope: scope)
+                let plan = try LeadProbePlanner.plan(
+                    corpus: corpus,
+                    scope: scope,
+                    maxLeads: (args["max_leads"] as? Int) ?? 20
+                )
+                resultPayload = [
+                    "ok": true,
+                    "source_count": sources.count,
+                    "plan": try jsonObject(plan)
+                ]
+
             default:
                 throw WorkbenchError.invalid("Unknown MCP tool: \(name)")
             }
-            let textData = (try? JSONSerialization.data(withJSONObject: resultPayload, options: [.sortedKeys])) ?? Data("{}".utf8)
-            let textStr = String(decoding: textData, as: UTF8.self)
             writeJSON([
                 "jsonrpc": "2.0",
                 "id": reqID,
-                "result": [
-                    "content": [["type": "text", "text": textStr]],
-                    "structuredContent": resultPayload,
-                    "isError": false
-                ]
+                "result": MCPCallToolResult.success(resultPayload)
             ])
         } catch {
-            let errObj: [String: Any] = ["ok": false, "error": error.localizedDescription]
-            let errData = (try? JSONSerialization.data(withJSONObject: errObj, options: [.sortedKeys])) ?? Data("{}".utf8)
-            let errStr = String(decoding: errData, as: UTF8.self)
             writeJSON([
                 "jsonrpc": "2.0",
                 "id": reqID,
-                "result": [
-                    "content": [["type": "text", "text": errStr]],
-                    "structuredContent": errObj,
-                    "isError": true
-                ]
+                "result": MCPCallToolResult.failure(error.localizedDescription)
             ])
         }
         continue

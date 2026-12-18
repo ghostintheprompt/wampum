@@ -1,0 +1,80 @@
+import XCTest
+@testable import WorkbenchCore
+
+final class WampumMCPToolCatalogTests: XCTestCase {
+    func testCatalogHasTwelveWellFormedTools() throws {
+        XCTAssertEqual(WampumMCPToolCatalog.tools.count, 12)
+        let names = Set(WampumMCPToolCatalog.tools.map(\.name))
+        XCTAssertTrue(names.contains("wampum_correlate_scans"))
+        XCTAssertTrue(names.contains("wampum_plan_lead_probes"))
+
+        for tool in WampumMCPToolCatalog.tools {
+            let data = try JSONEncoder().encode(tool)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(object["name"] as? String, tool.name)
+            let schema = try XCTUnwrap(object["inputSchema"] as? [String: Any])
+            XCTAssertEqual(schema["type"] as? String, "object", tool.name)
+            let properties = try XCTUnwrap(schema["properties"] as? [String: Any], tool.name)
+            XCTAssertFalse(properties.isEmpty, tool.name)
+            if let required = schema["required"] as? [String] {
+                for key in required {
+                    XCTAssertNotNil(properties[key], "\(tool.name) required property \(key) is missing")
+                }
+            }
+        }
+    }
+
+    func testCorrelationSchemasRequireSourcesAndExposeScope() throws {
+        for name in ["wampum_correlate_scans", "wampum_plan_lead_probes"] {
+            let tool = try XCTUnwrap(WampumMCPToolCatalog.tools.first { $0.name == name })
+            let data = try JSONEncoder().encode(tool)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let schema = try XCTUnwrap(object["inputSchema"] as? [String: Any])
+            let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
+            XCTAssertEqual(schema["required"] as? [String], ["sources"], name)
+
+            let sources = try XCTUnwrap(properties["sources"] as? [String: Any], name)
+            XCTAssertEqual(sources["type"] as? String, "array", name)
+            XCTAssertEqual((sources["minItems"] as? NSNumber)?.intValue, 1, name)
+            let items = try XCTUnwrap(sources["items"] as? [String: Any], name)
+            XCTAssertEqual(items["type"] as? String, "object", name)
+            XCTAssertEqual(items["required"] as? [String], ["tool", "content"], name)
+            let itemProperties = try XCTUnwrap(items["properties"] as? [String: Any], name)
+            XCTAssertNotNil(itemProperties["tool"], name)
+            XCTAssertNotNil(itemProperties["content"], name)
+            XCTAssertNotNil(itemProperties["label"], name)
+
+            for scopeKey in ["allowed_domains", "allowed_cidrs", "allowed_ports", "excluded_paths", "valid_from", "valid_until"] {
+                XCTAssertNotNil(properties[scopeKey], "\(name) is missing scope property \(scopeKey)")
+            }
+        }
+
+        let planTool = try XCTUnwrap(WampumMCPToolCatalog.tools.first { $0.name == "wampum_plan_lead_probes" })
+        let planData = try JSONEncoder().encode(planTool)
+        let planObject = try XCTUnwrap(JSONSerialization.jsonObject(with: planData) as? [String: Any])
+        let planSchema = try XCTUnwrap(planObject["inputSchema"] as? [String: Any])
+        let planProperties = try XCTUnwrap(planSchema["properties"] as? [String: Any])
+        XCTAssertEqual((planProperties["max_leads"] as? [String: Any])?["type"] as? String, "integer")
+    }
+
+    func testCallToolResultEnvelopeMatchesMCPConvention() throws {
+        let success = MCPCallToolResult.success(["ok": true, "count": 2])
+        XCTAssertEqual(success["isError"] as? Bool, false)
+        let successContent = try XCTUnwrap(success["content"] as? [[String: Any]])
+        XCTAssertEqual(successContent.first?["type"] as? String, "text")
+        let successText = try XCTUnwrap(successContent.first?["text"] as? String)
+        let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(successText.utf8)) as? [String: Any])
+        XCTAssertEqual(decoded["ok"] as? Bool, true)
+        XCTAssertEqual((decoded["count"] as? NSNumber)?.intValue, 2)
+        let structured = try XCTUnwrap(success["structuredContent"] as? [String: Any])
+        XCTAssertEqual((structured["count"] as? NSNumber)?.intValue, 2)
+
+        let failure = MCPCallToolResult.failure("blocked by scope")
+        XCTAssertEqual(failure["isError"] as? Bool, true)
+        let failureContent = try XCTUnwrap(failure["content"] as? [[String: Any]])
+        let failureText = try XCTUnwrap(failureContent.first?["text"] as? String)
+        let failurePayload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(failureText.utf8)) as? [String: Any])
+        XCTAssertEqual(failurePayload["ok"] as? Bool, false)
+        XCTAssertEqual(failurePayload["error"] as? String, "blocked by scope")
+    }
+}
