@@ -49,13 +49,15 @@ python3 path/to/wampum-engagement-<CASE>-<STAMP>/verify-bundle.py
 
 ## Native MCP Server (`WampumMCP`)
 
-`.build/release/WampumMCP` implements MCP `2025-03-26` over JSON-RPC 2.0 stdio with full JSON Schema `inputSchema` definitions and `CallToolResult` (`content` + `structuredContent` + `isError`) envelopes across 12 tools:
+`.build/release/WampumMCP` implements MCP `2025-03-26` over JSON-RPC 2.0 stdio with full JSON Schema `inputSchema` definitions and `CallToolResult` (`content` + `structuredContent` + `isError`) envelopes across 13 tools:
 
-`wampum_scope_check` · `wampum_audit_jwt` · `wampum_scan_bundle` · `wampum_audit_headers` · `wampum_calculate_cvss` · `wampum_finding_gate` · `wampum_triage_cname` · `wampum_artex_plan` · `wampum_plan_recon` · `wampum_import_report` · `wampum_correlate_scans` · `wampum_plan_lead_probes`
+`wampum_scope_check` · `wampum_audit_jwt` · `wampum_scan_bundle` · `wampum_audit_headers` · `wampum_calculate_cvss` · `wampum_finding_gate` · `wampum_triage_cname` · `wampum_artex_plan` · `wampum_plan_recon` · `wampum_import_report` · `wampum_correlate_scans` · `wampum_plan_lead_probes` · `wampum_mutate_probe`
 
 Correlation bridge: `wampum_correlate_scans` ingests saved Nuclei, Nmap, ffuf, Katana, and HTTPX output into a normalized, scope-gated corpus and returns graph-chaining paths. `wampum_plan_lead_probes` converts high-priority LEADS (`chainedExposure`, `chainedAccessControl`, `parameterizedLiveSurface`) into scope-checked, redirect-refusing request and BOLA templates. Neither tool executes a probe, creates evidence, or promotes a finding; operator approval remains mandatory.
 
 Probe review: `ProbeResponseAnalyzer` compares baseline and mutated `RequestReplayer` / `BolaSweep` responses offline. It reports status delta, normalized body-length ratio, material header diffs, canary reflection, and response-time anomaly, then assigns `confirmedSignal`, `ambiguous`, or `noise`. It never sends a request or writes a `ResearchEvidence.Ledger` entry.
+
+Mutation planning: `wampum_mutate_probe` exposes `PayloadMutator` for deterministic URL/double-URL encoding, Unicode normalization, header-name casing and hop-by-hop variants, JSON type-confusion bodies, and path-traversal normalization variants. It accepts header names only, redacts sensitive URL/JSON values, re-checks every generated URL against `AuthorizedScope`, and returns `autoExecute: false` with `requiresOperatorApproval: true`.
 
 ---
 

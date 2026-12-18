@@ -2,11 +2,12 @@ import XCTest
 @testable import WorkbenchCore
 
 final class WampumMCPToolCatalogTests: XCTestCase {
-    func testCatalogHasTwelveWellFormedTools() throws {
-        XCTAssertEqual(WampumMCPToolCatalog.tools.count, 12)
+    func testCatalogHasThirteenWellFormedTools() throws {
+        XCTAssertEqual(WampumMCPToolCatalog.tools.count, 13)
         let names = Set(WampumMCPToolCatalog.tools.map(\.name))
         XCTAssertTrue(names.contains("wampum_correlate_scans"))
         XCTAssertTrue(names.contains("wampum_plan_lead_probes"))
+        XCTAssertTrue(names.contains("wampum_mutate_probe"))
 
         for tool in WampumMCPToolCatalog.tools {
             let data = try JSONEncoder().encode(tool)
@@ -55,6 +56,25 @@ final class WampumMCPToolCatalogTests: XCTestCase {
         let planSchema = try XCTUnwrap(planObject["inputSchema"] as? [String: Any])
         let planProperties = try XCTUnwrap(planSchema["properties"] as? [String: Any])
         XCTAssertEqual((planProperties["max_leads"] as? [String: Any])?["type"] as? String, "integer")
+    }
+
+    func testMutateProbeSchemaIsReadOnlyAndScopeGated() throws {
+        let tool = try XCTUnwrap(WampumMCPToolCatalog.tools.first { $0.name == "wampum_mutate_probe" })
+        XCTAssertTrue(tool.description?.contains("Read-only") == true)
+        XCTAssertTrue(tool.description?.contains("header values are never accepted") == true)
+        let data = try JSONEncoder().encode(tool)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let schema = try XCTUnwrap(object["inputSchema"] as? [String: Any])
+        XCTAssertEqual(schema["required"] as? [String], ["url_template"])
+        let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
+        XCTAssertEqual((properties["method"] as? [String: Any])?["type"] as? String, "string")
+        XCTAssertEqual((properties["url_template"] as? [String: Any])?["type"] as? String, "string")
+        XCTAssertEqual((properties["header_names"] as? [String: Any])?["type"] as? String, "array")
+        XCTAssertEqual((properties["json_body"] as? [String: Any])?["type"] as? String, "string")
+        XCTAssertEqual((properties["max_mutations"] as? [String: Any])?["type"] as? String, "integer")
+        for scopeKey in ["allowed_domains", "allowed_cidrs", "allowed_ports", "excluded_paths", "valid_from", "valid_until"] {
+            XCTAssertNotNil(properties[scopeKey], "wampum_mutate_probe is missing scope property \(scopeKey)")
+        }
     }
 
     func testCallToolResultEnvelopeMatchesMCPConvention() throws {
