@@ -882,6 +882,48 @@ do {
     t.check(false, "Section 9c threw: \(error)")
 }
 
+// 9d. Deterministic payload mutation planning (offline, no ledger writes)
+do {
+    let mutationScope = AuthorizedScope(["api.client.test"], allowedPorts: [8443])
+    let template = PayloadMutator.Template(
+        method: "POST",
+        urlTemplate: "https://api.client.test:8443/api/v2/orders/{id}?token=SUPERSECRET&api_key=APIKEY123&name=caf%C3%A9",
+        headerNames: ["Authorization", "Content-Type"],
+        jsonBody: #"{"id":1,"name":"café","password":"hunter2","nested":{"access_token":"tok_live_123"}}"#
+    )
+    let plan = try PayloadMutator.plan(template: template, scope: mutationScope, maxMutations: 64)
+    t.check(
+        plan.autoExecute == false && plan.requiresOperatorApproval == true &&
+        plan.createsEvidence == false && plan.promotesFindings == false &&
+        plan.secretValuesIncluded == false,
+        "PayloadMutator plan is read-only and approval-gated"
+    )
+    t.check(
+        Set(plan.mutations.map(\.kind)) == Set(PayloadMutator.MutationKind.allCases),
+        "PayloadMutator generates every mutation family"
+    )
+    let allMutationsInScope = plan.mutations.allSatisfy { mutation in
+        let concrete = mutation.urlTemplate
+            .replacingOccurrences(of: "{id}", with: "1")
+            .replacingOccurrences(of: "{redacted}", with: "1")
+        guard let url = URL(string: concrete) else { return false }
+        return (try? mutationScope.authorize(url, explicitPort: url.port, explicitPath: url.path)) != nil
+    }
+    t.check(allMutationsInScope, "PayloadMutator preserves AuthorizedScope for every mutation")
+    let planJSON = (try? JSONEncoder().encode(plan)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    t.check(
+        !planJSON.contains("SUPERSECRET") &&
+        !planJSON.contains("APIKEY123") &&
+        !planJSON.contains("hunter2") &&
+        !planJSON.contains("tok_live_123"),
+        "PayloadMutator plan contains zero secret values"
+    )
+    let again = try PayloadMutator.plan(template: template, scope: mutationScope, maxMutations: 64)
+    t.check(again == plan, "PayloadMutator output is deterministic")
+} catch {
+    t.check(false, "Section 9d threw: \(error)")
+}
+
 // 10. Live Loopback Authenticated HTTP Workflows (RequestReplayer, Identity Matrix, BOLA Sweep, Temporal Recheck, Redirect Refusal, Unknown Transport Outcome)
 do {
     let lab = PlaytestLabServer()

@@ -107,6 +107,17 @@ public enum WampumMCPToolCatalog {
                 "sources": scanSourcesSchema(),
                 "max_leads": integer("Maximum high-priority LEADS to turn into probe templates (default 20).")
             ], required: ["sources"], includeScope: true)
+        ),
+        MCPTool(
+            name: "wampum_mutate_probe",
+            description: "Generate deterministic, scope-preserving URL, Unicode, header, JSON type-confusion, and path-traversal mutations for a RequestReplayer template. Read-only: header values are never accepted, no probe is executed, no evidence is created, and no finding is promoted.",
+            inputSchema: schema([
+                "method": string("HTTP method (default GET)."),
+                "url_template": string("Authorized HTTP(S) RequestReplayer URL template; {id} and {redacted} placeholders are preserved."),
+                "header_names": array(of: string("Header name only; values are never accepted."), description: "Optional header names to vary; values are never accepted."),
+                "json_body": string("Optional JSON object or array template; sensitive values are redacted."),
+                "max_mutations": integer("Maximum mutations to return (default 32, capped at 64).")
+            ], required: ["url_template"], includeScope: true)
         )
     ]
 

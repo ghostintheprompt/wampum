@@ -275,6 +275,25 @@ while let line = readLine() {
                     "plan": try jsonObject(plan)
                 ]
 
+            case "wampum_mutate_probe":
+                let scope = makeScope(from: args)
+                try scope.validate()
+                let template = PayloadMutator.Template(
+                    method: (args["method"] as? String) ?? "GET",
+                    urlTemplate: (args["url_template"] as? String) ?? "",
+                    headerNames: (args["header_names"] as? [String]) ?? [],
+                    jsonBody: args["json_body"] as? String
+                )
+                let plan = try PayloadMutator.plan(
+                    template: template,
+                    scope: scope,
+                    maxMutations: (args["max_mutations"] as? Int) ?? 32
+                )
+                resultPayload = [
+                    "ok": true,
+                    "plan": try jsonObject(plan)
+                ]
+
             default:
                 throw WorkbenchError.invalid("Unknown MCP tool: \(name)")
             }
