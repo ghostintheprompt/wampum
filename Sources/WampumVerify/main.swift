@@ -797,6 +797,91 @@ do {
     t.check(false, "Section 9b threw: \(error)")
 }
 
+// 9c. Deterministic probe response analysis (offline, no ledger writes)
+do {
+    let ownerBody = Data(#"{"id":7,"owner":"alice","balance":100}"#.utf8)
+    let owner = ProbeResponseAnalyzer.Observation(
+        label: "owner", authorized: true, status: 200,
+        headers: ["Content-Type": "application/json"], body: ownerBody
+    )
+    let attacker = ProbeResponseAnalyzer.Observation(
+        label: "attacker", authorized: false, status: 200,
+        headers: ["Content-Type": "application/json"], body: ownerBody
+    )
+    let differential = try ProbeResponseAnalyzer.analyze(baseline: owner, mutated: attacker)
+    t.check(
+        differential.tier == .confirmedSignal &&
+        differential.metrics.statusDelta == 0 &&
+        abs(differential.metrics.bodyLengthRatio - 1) < 0.0001 &&
+        differential.metrics.headerDiffs.isEmpty,
+        "ProbeResponseAnalyzer confirms a BOLA differential response"
+    )
+
+    let denied = ProbeResponseAnalyzer.Observation(
+        label: "attacker", authorized: false, status: 403,
+        headers: ["Content-Type": "application/json"], body: Data(#"{"error":"forbidden"}"#.utf8)
+    )
+    let deniedVerdict = try ProbeResponseAnalyzer.analyze(baseline: owner, mutated: denied)
+    t.check(deniedVerdict.tier == .noise, "ProbeResponseAnalyzer treats a denial as noise")
+
+    let timingBaseline = ProbeResponseAnalyzer.Observation(
+        label: "same-identity", authorized: true, status: 200,
+        body: Data(#"{"ok":true}"#.utf8), elapsedMilliseconds: 100
+    )
+    let timingMutated = ProbeResponseAnalyzer.Observation(
+        label: "same-identity", authorized: true, status: 200,
+        body: Data(#"{"ok":true}"#.utf8), elapsedMilliseconds: 1_500
+    )
+    let timing = try ProbeResponseAnalyzer.analyze(baseline: timingBaseline, mutated: timingMutated)
+    t.check(
+        timing.tier == .confirmedSignal &&
+        (timing.metrics.responseTimeDeltaMilliseconds ?? 0) >= 1_000,
+        "ProbeResponseAnalyzer confirms a blind timing signal"
+    )
+
+    let canary = "WAMPUM-CANARY-VERIFY"
+    let reflectionBaseline = ProbeResponseAnalyzer.Observation(
+        label: "reflection-control", authorized: true, status: 200,
+        body: Data(#"{"q":"safe"}"#.utf8)
+    )
+    let reflectionMutated = ProbeResponseAnalyzer.Observation(
+        label: "reflection-test", authorized: true, status: 200,
+        body: Data(#"{"q":"safe","echo":"WAMPUM-CANARY-VERIFY"}"#.utf8)
+    )
+    let reflection = try ProbeResponseAnalyzer.analyze(
+        baseline: reflectionBaseline, mutated: reflectionMutated, canaryTokens: [canary]
+    )
+    t.check(
+        reflection.tier == .confirmedSignal &&
+        reflection.metrics.reflectedCanaries == [canary] &&
+        reflection.metrics.canaryBodyReflected,
+        "ProbeResponseAnalyzer verifies canary reflection"
+    )
+
+    let csrfBaseline = ProbeResponseAnalyzer.Observation(
+        label: "same-identity", authorized: true, status: 200,
+        headers: ["Set-Cookie": "csrftoken=AAAA1111; Path=/", "Date": "Thu, 18 Dec 2026 22:00:00 GMT"],
+        body: Data(#"{"csrf_token":"AAAA1111","timestamp":"2026-12-18T22:00:00Z","message":"ok"}"#.utf8)
+    )
+    let csrfMutated = ProbeResponseAnalyzer.Observation(
+        label: "same-identity", authorized: true, status: 200,
+        headers: ["Set-Cookie": "csrftoken=BBBB2222; Path=/", "Date": "Thu, 18 Dec 2026 22:05:00 GMT"],
+        body: Data(#"{"csrf_token":"BBBB2222","timestamp":"2026-12-18T22:05:00Z","message":"ok"}"#.utf8)
+    )
+    let noise = try ProbeResponseAnalyzer.analyze(baseline: csrfBaseline, mutated: csrfMutated)
+    t.check(
+        noise.tier == .noise &&
+        noise.metrics.normalizedBodyEqual &&
+        noise.metrics.headerDiffs.isEmpty,
+        "ProbeResponseAnalyzer normalizes CSRF and timestamp noise"
+    )
+
+    let deterministic = try ProbeResponseAnalyzer.analyze(baseline: owner, mutated: attacker)
+    t.check(deterministic == differential, "ProbeResponseAnalyzer is deterministic")
+} catch {
+    t.check(false, "Section 9c threw: \(error)")
+}
+
 // 10. Live Loopback Authenticated HTTP Workflows (RequestReplayer, Identity Matrix, BOLA Sweep, Temporal Recheck, Redirect Refusal, Unknown Transport Outcome)
 do {
     let lab = PlaytestLabServer()

@@ -5,6 +5,7 @@
 - **Unified scan ingestion:** Added `ScanIngest` for saved Nuclei, Nmap, ffuf, Katana, and HTTPX output. Parsing is offline, scope-gated, fail-closed, bounded to 32 MB per source, and retains metadata only; raw request/response bodies and credential values are discarded.
 - **Attack-path correlation:** Added `AttackPathCorrelation` graph-chaining rules that link assets, open ports, live origins, discovered and gated paths, parameters, and low/info findings into review-only LEADS (`chainedExposure`, `chainedAccessControl`, `shadowPortHTTPSurface`, `parameterizedLiveSurface`, `lowSeverityOnDiscoveredPath`, `unconfirmedHTTPService`).
 - **Operator-reviewable probe bridge:** Added `LeadProbePlanner` to convert high-priority LEADS into `RequestReplayer` and `BolaSweep` templates. Templates are scope-checked, redirect-refusing, credential-free, and explicitly `autoExecute: false`; `ArtexWorkflow` receives review-only intents. Added `wampum_correlate_scans` and `wampum_plan_lead_probes` MCP tools.
+- **Deterministic response analysis:** Added `ProbeResponseAnalyzer` for baseline-vs-mutated `RequestReplayer` and `BolaSweep` responses. It computes status delta, normalized body-length ratio, material header diffs, canary reflection, and response-time anomaly, then returns `confirmedSignal`, `ambiguous`, or `noise`. It is pure, offline, and never writes or promotes `ResearchEvidence.Ledger` entries.
 
 ## December 6, 2026 — Cryptographic Engagement Attestation, Closed-Loop Retest & MCP 2025-03-26 Compliance
 
