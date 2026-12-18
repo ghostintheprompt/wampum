@@ -16,6 +16,35 @@ public enum FindingReport {
         public let file: String
     }
 
+    public struct Reproduction: Codable, Sendable, Equatable {
+        public let method: String
+        public let url: String
+        public let headerNames: [String]
+        public let body: String?
+        public let note: String?
+
+        public init(method: String = "GET", url: String, headerNames: [String] = [], body: String? = nil, note: String? = nil) {
+            self.method = method
+            self.url = url
+            self.headerNames = headerNames
+            self.body = body
+            self.note = note
+        }
+
+        public var curlCommand: String {
+            var parts = ["curl", "-sS", "--path-as-is", "--max-time", "20", "-X", FindingReport.shellQuote(method.uppercased()), FindingReport.shellQuote(url)]
+            for name in headerNames {
+                parts.append("-H")
+                parts.append(FindingReport.shellQuote("\(name): <redacted>"))
+            }
+            if let body, !body.isEmpty {
+                parts.append("--data-raw")
+                parts.append(FindingReport.shellQuote(body))
+            }
+            return parts.joined(separator: " ")
+        }
+    }
+
     public struct Entry: Codable, Sendable, Equatable {
         public let factID: String
         public let title: String
@@ -32,6 +61,7 @@ public enum FindingReport {
         public let remediationStatus: String
         public let retestReceiptID: String?
         public let retestReceiptSHA256: String?
+        public let reproductions: [Reproduction]
 
         public init(
             factID: String,
@@ -48,7 +78,8 @@ public enum FindingReport {
             owaspLLM2025: String? = nil,
             remediationStatus: String = "PROMOTED",
             retestReceiptID: String? = nil,
-            retestReceiptSHA256: String? = nil
+            retestReceiptSHA256: String? = nil,
+            reproductions: [Reproduction] = []
         ) {
             self.factID = factID
             self.title = title
@@ -65,6 +96,7 @@ public enum FindingReport {
             self.remediationStatus = remediationStatus
             self.retestReceiptID = retestReceiptID
             self.retestReceiptSHA256 = retestReceiptSHA256
+            self.reproductions = reproductions
         }
     }
 
@@ -83,6 +115,7 @@ public enum FindingReport {
         public let findings: [Entry]
         public let excluded: [Excluded]
         public let markdown: String
+        public let html: String
     }
 
     private static func title(_ claim: String) -> String {
@@ -111,6 +144,7 @@ public enum FindingReport {
         contractHash: String,
         program: String? = nil,
         annotations: [String: FindingAnnotation] = [:],
+        reproductions: [String: [Reproduction]] = [:],
         now: Date = Date()
     ) throws -> Report {
         let evidenceIndex = Dictionary(ledger.evidence.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -150,6 +184,7 @@ public enum FindingReport {
                     verifiedRetestSHA = retestEv.sha256
                 }
 
+                let sanitizedReproductions = try (reproductions[fact.id] ?? []).map(sanitizeReproduction)
                 findings.append(Entry(
                     factID: fact.id,
                     title: title(fact.content),
@@ -165,7 +200,8 @@ public enum FindingReport {
                     owaspLLM2025: owasp?.owaspLLM2025,
                     remediationStatus: remStatus,
                     retestReceiptID: verifiedRetestID,
-                    retestReceiptSHA256: verifiedRetestSHA
+                    retestReceiptSHA256: verifiedRetestSHA,
+                    reproductions: sanitizedReproductions
                 ))
             } else {
                 let cited = fact.evidenceIDs.compactMap { evidenceIndex[$0] }
@@ -175,7 +211,8 @@ public enum FindingReport {
         }
 
         let markdown = renderMarkdown(caseID: caseID, program: program, now: now, findings: findings, excluded: excluded)
-        return Report(caseID: caseID, program: program, generated: now, findings: findings, excluded: excluded, markdown: markdown)
+        let html = renderHTML(caseID: caseID, program: program, now: now, findings: findings, excluded: excluded)
+        return Report(caseID: caseID, program: program, generated: now, findings: findings, excluded: excluded, markdown: markdown, html: html)
     }
 
     private static func renderMarkdown(caseID: String, program: String?, now: Date,
@@ -216,7 +253,17 @@ public enum FindingReport {
                 for r in f.receipts {
                     out += "- `\(r.id)` — \(evidenceLabel(r.kind)) — `\(r.file)` — sha256 `\(r.sha256)` (\(r.bytes) bytes)\n"
                 }
-                out += "\n### Reproduction\n\n_operator to document from the evidence above._\n\n"
+                out += "\n### Reproduction\n\n"
+                if f.reproductions.isEmpty {
+                    out += "_No sanitized curl reproduction was supplied._\n\n"
+                } else {
+                    out += "```sh\n"
+                    for reproduction in f.reproductions {
+                        out += reproduction.curlCommand + "\n"
+                        if let note = reproduction.note, !note.isEmpty { out += "_Note: \(note)_\n" }
+                    }
+                    out += "```\n\n"
+                }
                 out += "### Impact\n\n_operator to state._\n\n---\n\n"
             }
         }
@@ -235,4 +282,198 @@ public enum FindingReport {
         }
         return out
     }
+    // MARK: - Sanitized reproduction and HTML narrative
+
+    private static let reproductionMethods: Set<String> = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+    private static let secretQueryPattern = #"(?i)([?&](?:token|access_token|refresh_token|csrf[_-]?token|xsrf[_-]?token|authenticity_token|nonce|api[_-]?key|apikey|secret|password|passwd|pwd|session|sessionid|jwt|authorization|cookie)=)[^&#]*"#
+    private static let secretTextPattern = #"(?i)((?:password|passwd|pwd|token|secret|api[_-]?key|apikey|authorization|cookie|session|jwt)\s*[:=]\s*)([^&\s"']+)"#
+    private static let bearerPattern = #"(?i)\bBearer\s+[A-Za-z0-9._~+/\-=]+"#
+
+    private static func sanitizeReproduction(_ raw: Reproduction) throws -> Reproduction {
+        let method = raw.method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard reproductionMethods.contains(method) else {
+            throw WorkbenchError.invalid("Unsupported reproduction HTTP method: \(raw.method)")
+        }
+        let url = raw.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: url),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil else {
+            throw WorkbenchError.invalid("Reproduction URL must be an HTTP(S) URL without embedded credentials.")
+        }
+        let headerNames = try normalizeReproductionHeaderNames(raw.headerNames)
+        let body = raw.body.map(sanitizeReproductionBody)
+        let note = raw.note.map(redactSecretsInText)
+        return Reproduction(
+            method: method,
+            url: redactURLSecrets(url),
+            headerNames: headerNames,
+            body: body,
+            note: note
+        )
+    }
+
+    private static func normalizeReproductionHeaderNames(_ names: [String]) throws -> [String] {
+        guard names.count <= 32 else {
+            throw WorkbenchError.invalid("At most 32 reproduction header names are allowed.")
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "!#$%&'*+-.^_`|~"))
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in names {
+            let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, name.utf8.count <= 128 else {
+                throw WorkbenchError.invalid("Reproduction header names must be non-empty and at most 128 UTF-8 bytes.")
+            }
+            guard name.unicodeScalars.allSatisfy({ $0.isASCII && allowed.contains($0) }) else {
+                throw WorkbenchError.invalid("Reproduction header name contains invalid characters: \(name)")
+            }
+            guard seen.insert(name.lowercased()).inserted else { continue }
+            result.append(name)
+        }
+        return result.sorted { $0.lowercased() < $1.lowercased() }
+    }
+
+    private static func sanitizeReproductionBody(_ raw: String) -> String {
+        guard let data = raw.data(using: .utf8),
+              let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+              value is [String: Any] || value is [Any],
+              let sanitized = try? JSONSerialization.data(withJSONObject: sanitizeJSONValue(value), options: [.sortedKeys]) else {
+            return redactSecretsInText(raw)
+        }
+        return String(decoding: sanitized, as: UTF8.self)
+    }
+
+    private static func sanitizeJSONValue(_ value: Any) -> Any {
+        if let dictionary = value as? [String: Any] {
+            var result: [String: Any] = [:]
+            for key in dictionary.keys.sorted() {
+                if isSensitiveKey(key) {
+                    result[key] = "{redacted}"
+                } else {
+                    result[key] = sanitizeJSONValue(dictionary[key] as Any)
+                }
+            }
+            return result
+        }
+        if let array = value as? [Any] {
+            return array.map(sanitizeJSONValue)
+        }
+        return value
+    }
+
+    private static func isSensitiveKey(_ key: String) -> Bool {
+        let normalized = key.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
+        let exact: Set<String> = [
+            "authorization", "cookie", "setcookie", "password", "passwd", "pwd", "secret",
+            "token", "accesstoken", "refreshtoken", "apikey", "session", "sessionid",
+            "jwt", "creditcard", "cardnumber", "ssn", "privatekey"
+        ]
+        return exact.contains(normalized)
+            || normalized.contains("password")
+            || normalized.contains("secret")
+            || normalized.contains("token")
+            || normalized.contains("apikey")
+            || normalized.contains("authorization")
+            || normalized.contains("cookie")
+            || normalized.contains("session")
+    }
+
+    private static func redactURLSecrets(_ raw: String) -> String {
+        raw.replacingOccurrences(of: secretQueryPattern, with: "$1{redacted}", options: [.regularExpression, .caseInsensitive])
+    }
+
+    private static func redactSecretsInText(_ raw: String) -> String {
+        var value = raw.replacingOccurrences(of: secretTextPattern, with: "$1{redacted}", options: [.regularExpression, .caseInsensitive])
+        value = value.replacingOccurrences(of: bearerPattern, with: "Bearer {redacted}", options: [.regularExpression, .caseInsensitive])
+        return value
+    }
+
+    static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private static func escapeHTML(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
+    }
+
+    private static func renderHTML(caseID: String, program: String?, now: Date,
+                                   findings: [Entry], excluded: [Excluded]) -> String {
+        let iso = ISO8601DateFormatter()
+        var out = """
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8">
+        <title>Security findings — \(escapeHTML(caseID))</title>
+        <style>body{font:16px/1.55 system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#1f2328}h1,h2,h3{line-height:1.25}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}pre{background:#f6f8fa;padding:1rem;overflow:auto;border-radius:6px}.meta{color:#57606a}.excluded{background:#fff8c5;padding:1rem;border-radius:6px}hr{border:0;border-top:1px solid #d0d7de;margin:2rem 0}</style>
+        </head><body>
+        <h1>Security findings — \(escapeHTML(caseID))</h1>
+        """
+        if let program, !program.isEmpty { out += "<p><strong>Program:</strong> \(escapeHTML(program))</p>\n" }
+        out += "<p class=\"meta\">Generated: \(escapeHTML(iso.string(from: now)))</p>\n"
+        out += "<p>All findings below are operator-approved, passed FindingGate validation, and cite host-captured evidence whose SHA-256 digests verified on disk at report generation.</p>\n"
+
+        if findings.isEmpty {
+            out += "<h2>No promoted findings</h2><p>No claim in this case met the Finding bar (operator-approved + verified host receipt + clean gate).</p>\n"
+        } else {
+            for (i, f) in findings.enumerated() {
+                out += "<h2>\(i + 1). \(escapeHTML(f.title))</h2>\n"
+                out += "<p><strong>Status:</strong> \(escapeHTML(f.remediationStatus)) (operator-approved, \(f.receipts.count) verified host receipt(s))</p>\n"
+                out += "<p class=\"meta\">Fact ID: <code>\(escapeHTML(f.factID))</code> · claim meaning: \(escapeHTML(f.meaning))</p>\n"
+                if f.cwe != nil || f.cvssScore != nil {
+                    var meta: [String] = []
+                    if let cwe = f.cwe { meta.append(cwe) }
+                    if let score = f.cvssScore, let sev = f.cvssSeverity, let vec = f.cvssVector {
+                        meta.append(String(format: "CVSS %.1f (%@) %@", score, sev, vec))
+                    }
+                    if let api = f.owaspAPI2023, api != "N/A" { meta.append(api) }
+                    if let web = f.owaspWeb2021, web != "N/A" { meta.append(web) }
+                    out += "<p><strong>Classification &amp; CVSS:</strong> \(escapeHTML(meta.joined(separator: " · ")))</p>\n"
+                } else {
+                    out += "<p><strong>Severity / weakness (CWE) / CVSS:</strong> <em>operator to assess</em></p>\n"
+                }
+                if let retestID = f.retestReceiptID, let retestSHA = f.retestReceiptSHA256 {
+                    out += "<p><strong>Remediation retest:</strong> verified (<code>\(escapeHTML(retestID))</code> · sha256 <code>\(escapeHTML(retestSHA))</code>)</p>\n"
+                }
+                out += "<h3>Approved claim</h3><p>\(escapeHTML(f.claim).replacingOccurrences(of: "\n", with: "<br>"))</p>\n"
+                out += "<h3>Evidence</h3><ul>\n"
+                for r in f.receipts {
+                    out += "<li><code>\(escapeHTML(r.id))</code> — \(escapeHTML(evidenceLabel(r.kind))) — <code>\(escapeHTML(r.file))</code> — sha256 <code>\(escapeHTML(r.sha256))</code> (\(r.bytes) bytes)</li>\n"
+                }
+                out += "</ul>\n<h3>Reproduction</h3>\n"
+                if f.reproductions.isEmpty {
+                    out += "<p><em>No sanitized curl reproduction was supplied.</em></p>\n"
+                } else {
+                    out += "<pre><code class=\"language-sh\">"
+                    out += f.reproductions.map { escapeHTML($0.curlCommand) }.joined(separator: "\n")
+                    out += "</code></pre>\n"
+                    for reproduction in f.reproductions {
+                        if let note = reproduction.note, !note.isEmpty { out += "<p><em>Note: \(escapeHTML(note))</em></p>\n" }
+                    }
+                }
+                out += "<h3>Impact</h3><p><em>operator to state.</em></p>\n<hr>\n"
+            }
+        }
+
+        if !excluded.isEmpty {
+            out += "<section class=\"excluded\"><h2>Excluded (did not meet the Finding bar)</h2>\n"
+            out += "<p>Retained in ledger for auditability; excluded from program submission.</p><ul>\n"
+            for e in excluded {
+                let sources = e.evidenceKinds.isEmpty ? "none" : e.evidenceKinds.map(evidenceLabel).joined(separator: "; ")
+                out += "<li><code>\(escapeHTML(e.factID))</code> — \(escapeHTML(e.title))<ul>"
+                out += "<li>Claim meaning: \(escapeHTML(e.meaning ?? "unknown/unrecorded"))</li>"
+                out += "<li>Evidence types cited: \(escapeHTML(sources))</li>"
+                for b in e.blockers { out += "<li>\(escapeHTML(b))</li>" }
+                out += "</ul></li>\n"
+            }
+            out += "</ul></section>\n"
+        }
+        out += "</body></html>\n"
+        return out
+    }
+
 }

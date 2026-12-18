@@ -1283,6 +1283,7 @@ private struct BuildContextManifest {
         do{
             let hash=try state.contract.digest()
             let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,program:program.isEmpty ? nil:program,annotations:findingAnnotations)
+            let sarifData=try SARIFExporter.generate(report:report,contractHash:hash,ledger:state.ledger,annotations:findingAnnotations)
             let safeCase=state.contract.id.replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:" ",with:"-")
             let stamp=ISO8601DateFormatter().string(from:report.generated).replacingOccurrences(of:":",with:"-")
             let bundle=directory.appendingPathComponent("wampum-report-\(safeCase)-\(stamp)")
@@ -1293,6 +1294,12 @@ private struct BuildContextManifest {
             try Data(report.markdown.utf8).write(to:mdURL,options:[.atomic])
             let enc=JSONEncoder();enc.outputFormatting=[.sortedKeys,.prettyPrinted];enc.dateEncodingStrategy = .iso8601
             try enc.encode(report).write(to:bundle.appendingPathComponent("report.json"),options:[.atomic])
+            let htmlURL=bundle.appendingPathComponent("report.html")
+            let sarifURL=bundle.appendingPathComponent("report.sarif.json")
+            try Data(report.html.utf8).write(to:htmlURL,options:[.atomic])
+            try sarifData.write(to:sarifURL,options:[.atomic])
+            try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:htmlURL.path)
+            try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:sarifURL.path)
 
             let evidenceIndex=Dictionary(state.ledger.evidence.map{($0.id,$0)},uniquingKeysWith:{a,_ in a})
             let evDir=bundle.appendingPathComponent("evidence")
@@ -1313,6 +1320,7 @@ private struct BuildContextManifest {
                 receipts:caseReceipts,
                 networkEvents:networkEvents,
                 modelIdentifier:session.model,
+                sarif:sarifData,
                 privateKey:signingKey
             )
             let attURL=bundle.appendingPathComponent("attestation.sig.json")
@@ -1357,6 +1365,7 @@ private struct BuildContextManifest {
             do{
                 let hash=try state.contract.digest()
                 let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,annotations:findingAnnotations)
+                let sarifData=try SARIFExporter.generate(report:report,contractHash:hash,ledger:state.ledger,annotations:findingAnnotations)
                 let events=((try? await networkGuard.recent()) ?? []).filter{ ev in
                     let hosts=Self.eventHosts(ev.destination)
                     return !hosts.isEmpty && hosts.allSatisfy{ scope.matches(host:$0) || $0=="127.0.0.1" || $0=="localhost" }
@@ -1375,7 +1384,9 @@ private struct BuildContextManifest {
                     manifest.append(["file":name,"sha256":ToolReceipt.hash(data),"bytes":String(data.count)])
                 }
                 try writeFile("report.md",Data(report.markdown.utf8))
+                try writeFile("report.html",Data(report.html.utf8))
                 try writeFile("report.json",try enc.encode(report))
+                try writeFile("report.sarif.json",sarifData)
                 try writeFile("ledger.json",try enc.encode(state.ledger))
                 try writeFile("receipts.json",try enc.encode(receipts))
                 try writeFile("network-events.json",try enc.encode(events))
@@ -1398,6 +1409,7 @@ private struct BuildContextManifest {
                     receipts:receipts,
                     networkEvents:events,
                     modelIdentifier:session.model,
+                    sarif:sarifData,
                     privateKey:signingKey
                 )
                 try writeFile("attestation.sig.json",try enc.encode(signed))

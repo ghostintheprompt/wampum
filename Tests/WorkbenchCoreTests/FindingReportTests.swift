@@ -32,7 +32,7 @@ final class FindingReportTests: XCTestCase {
     }
 
     func testReportContainsOnlyPromotedFindings() throws {
-        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(atPath: root.path) }
         let (ledger, hash) = try populatedLedger(root: root)
 
@@ -61,7 +61,7 @@ final class FindingReportTests: XCTestCase {
     }
 
     func testTamperedEvidenceDropsFindingFromReport() throws {
-        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(atPath: root.path) }
         let (ledger, hash) = try populatedLedger(root: root)
         // Tamper the pinned capture after approval — the finding must fall out of the report.
@@ -83,7 +83,7 @@ final class FindingReportTests: XCTestCase {
     }
 
     func testExcludedUnknownAndUnsupportedClaimsRetainMeaningAndEvidenceKinds() throws {
-        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: root.path) }
         let hash = try contract().digest()
@@ -94,8 +94,12 @@ final class FindingReportTests: XCTestCase {
                                         kind: .operatorNote, path: noteURL.path))
         try ledger.propose(.init(id: "unknown-claim", content: "Unknown: status of the behavior.", meaning: .unknown,
                                  evidenceIDs: ["note-1"]))
-        try ledger.propose(.init(id: "unsupported-claim", content: "Possible issue without evidence.", meaning: .inference,
-                                 evidenceIDs: []))
+        let secondNoteURL = root.appendingPathComponent("operator-note-2.txt")
+        try Data("Second unverified operator note".utf8).write(to: secondNoteURL)
+        try ledger.addEvidence(try .pin(id: "note-2", caseID: contract().id, contractHash: hash,
+                                        kind: .operatorNote, path: secondNoteURL.path))
+        try ledger.propose(.init(id: "unsupported-claim", content: "Possible issue without host evidence.", meaning: .inference,
+                                 evidenceIDs: ["note-2"]))
 
         let report = try FindingReport.generate(ledger: ledger, caseID: contract().id, contractHash: hash)
         let unknown = try XCTUnwrap(report.excluded.first { $0.factID == "unknown-claim" })
@@ -103,10 +107,123 @@ final class FindingReportTests: XCTestCase {
         XCTAssertEqual(unknown.evidenceKinds, [.operatorNote])
         let unsupported = try XCTUnwrap(report.excluded.first { $0.factID == "unsupported-claim" })
         XCTAssertEqual(unsupported.meaning, ResearchEvidence.Meaning.inference.rawValue)
-        XCTAssertTrue(unsupported.evidenceKinds.isEmpty)
+        XCTAssertEqual(unsupported.evidenceKinds, [.operatorNote])
         XCTAssertFalse(unsupported.blockers.isEmpty)
         XCTAssertTrue(report.markdown.contains("Claim meaning: unknown"))
         XCTAssertTrue(report.markdown.contains("operatorNote (operator-supplied)"))
-        XCTAssertTrue(report.markdown.contains("Evidence types cited: none"))
+        XCTAssertTrue(report.markdown.contains("Evidence types cited: operatorNote (operator-supplied)"))
+    }
+}
+
+extension FindingReportTests {
+    func testReproductionsAreSanitizedInMarkdownAndHTML() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root.path) }
+        let (ledger, hash) = try populatedLedger(root: root)
+        let reproduction = FindingReport.Reproduction(
+            method: "POST",
+            url: "https://api.client.test:8443/api/v2/orders/123?token=SUPERSECRET&name=caf%C3%A9",
+            headerNames: ["Authorization", "Content-Type"],
+            body: #"{"id":1,"password":"hunter2","nested":{"access_token":"tok_live_123"}}"#,
+            note: "Replay with the tenant-B session token=NOTE_SECRET"
+        )
+        let report = try FindingReport.generate(
+            ledger: ledger,
+            caseID: contract().id,
+            contractHash: hash,
+            program: "<script>alert(1)</script>",
+            annotations: ["finding-good": FindingAnnotation(factID: "finding-good", cwe: "CWE-639", cvssVector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N")],
+            reproductions: ["finding-good": [reproduction]]
+        )
+        let entry = try XCTUnwrap(report.findings.first)
+        let sanitized = try XCTUnwrap(entry.reproductions.first)
+        XCTAssertFalse(sanitized.url.contains("SUPERSECRET"))
+        XCTAssertTrue(sanitized.url.contains("{redacted}"))
+        XCTAssertFalse(sanitized.body?.contains("hunter2") ?? true)
+        XCTAssertFalse(sanitized.body?.contains("tok_live_123") ?? true)
+        XCTAssertTrue(sanitized.body?.contains("{redacted}") == true)
+        XCTAssertTrue(sanitized.curlCommand.contains("Authorization: <redacted>"))
+        XCTAssertTrue(sanitized.curlCommand.contains("--path-as-is"))
+        XCTAssertFalse(sanitized.note?.contains("NOTE_SECRET") ?? true)
+        XCTAssertTrue(sanitized.note?.contains("{redacted}") == true)
+
+        for output in [report.markdown, report.html] {
+            XCTAssertFalse(output.contains("SUPERSECRET"))
+            XCTAssertFalse(output.contains("hunter2"))
+            XCTAssertFalse(output.contains("tok_live_123"))
+            XCTAssertFalse(output.contains("NOTE_SECRET"))
+            XCTAssertTrue(output.contains("Authorization"))
+            XCTAssertTrue(output.contains("Note: Replay with the tenant-B session token={redacted}"))
+        }
+        XCTAssertTrue(report.markdown.contains("```sh"))
+        XCTAssertTrue(report.markdown.contains("curl -sS"))
+        XCTAssertTrue(report.html.contains("language-sh"))
+        XCTAssertTrue(report.html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
+        XCTAssertFalse(report.html.contains("<script>alert(1)</script>"))
+    }
+
+    func testInvalidReproductionFailsClosed() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root.path) }
+        let (ledger, hash) = try populatedLedger(root: root)
+        let badMethod = FindingReport.Reproduction(method: "TRACE", url: "https://api.client.test/")
+        XCTAssertThrowsError(try FindingReport.generate(
+            ledger: ledger, caseID: contract().id, contractHash: hash,
+            reproductions: ["finding-good": [badMethod]]
+        ))
+        let badURL = FindingReport.Reproduction(url: "https://user:pass@api.client.test/")
+        XCTAssertThrowsError(try FindingReport.generate(
+            ledger: ledger, caseID: contract().id, contractHash: hash,
+            reproductions: ["finding-good": [badURL]]
+        ))
+        let badHeader = FindingReport.Reproduction(url: "https://api.client.test/", headerNames: ["Bad Header"])
+        XCTAssertThrowsError(try FindingReport.generate(
+            ledger: ledger, caseID: contract().id, contractHash: hash,
+            reproductions: ["finding-good": [badHeader]]
+        ))
+    }
+
+    func testSARIFEmbedsStrictStructureFingerprintsAndHostReceipts() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root.path) }
+        let (ledger, hash) = try populatedLedger(root: root)
+        let annotations = ["finding-good": FindingAnnotation(factID: "finding-good", cwe: "CWE-639", cvssVector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N")]
+        let report = try FindingReport.generate(ledger: ledger, caseID: contract().id, contractHash: hash, annotations: annotations)
+        let sarifData = try SARIFExporter.generate(report: report, contractHash: hash, ledger: ledger, annotations: annotations)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: sarifData) as? [String: Any])
+        XCTAssertEqual(object["version"] as? String, "2.1.0")
+        XCTAssertTrue((object["$schema"] as? String)?.contains("sarif-2.1.0") == true)
+        let runs = try XCTUnwrap(object["runs"] as? [[String: Any]])
+        let run = try XCTUnwrap(runs.first)
+        let driver = try XCTUnwrap((run["tool"] as? [String: Any])?["driver"] as? [String: Any])
+        XCTAssertEqual(driver["name"] as? String, "Wampum Security Workbench")
+        let rules = try XCTUnwrap(driver["rules"] as? [[String: Any]])
+        XCTAssertFalse(rules.isEmpty)
+        let results = try XCTUnwrap(run["results"] as? [[String: Any]])
+        let result = try XCTUnwrap(results.first)
+        XCTAssertEqual(result["ruleId"] as? String, "CWE-639")
+        XCTAssertEqual(result["ruleIndex"] as? Int, 0)
+        XCTAssertEqual(result["level"] as? String, "warning")
+
+        let fingerprints = try XCTUnwrap(result["partialFingerprints"] as? [String: String])
+        let entry = try XCTUnwrap(report.findings.first)
+        let primary = try XCTUnwrap(entry.receipts.first)
+        XCTAssertEqual(fingerprints["contractSha256"], hash)
+        XCTAssertEqual(fingerprints["primaryReceiptSha256"], primary.sha256)
+        XCTAssertEqual(fingerprints["receiptSha256"], primary.sha256)
+        XCTAssertEqual(fingerprints["hostReceiptsSha256"]?.count, 64)
+
+        let properties = try XCTUnwrap(result["properties"] as? [String: Any])
+        XCTAssertEqual(properties["cwe"] as? String, "CWE-639")
+        XCTAssertFalse((properties["owaspAPI2023"] as? String)?.isEmpty ?? true)
+        XCTAssertFalse((properties["owaspWeb2021"] as? String)?.isEmpty ?? true)
+        let hostReceipts = try XCTUnwrap(properties["hostReceipts"] as? [[String: Any]])
+        XCTAssertEqual(hostReceipts.count, 1)
+        XCTAssertEqual(hostReceipts.first?["kind"] as? String, "hostReceipt")
+        XCTAssertEqual(hostReceipts.first?["sha256"] as? String, primary.sha256)
+        XCTAssertEqual(hostReceipts.first?["file"] as? String, primary.file)
     }
 }
