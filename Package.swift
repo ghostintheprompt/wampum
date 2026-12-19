@@ -11,7 +11,8 @@ let package = Package(
         .executable(name: "WampumController", targets: ["WampumController"]),
         .executable(name: "WampumIntegrity", targets: ["WampumIntegrity"]),
         .executable(name: "WampumMCP", targets: ["WampumMCP"]),
-        .executable(name: "WampumVerify", targets: ["WampumVerify"])
+        .executable(name: "WampumVerify", targets: ["WampumVerify"]),
+        .executable(name: "WampumCLI", targets: ["WampumCLI"])
     ],
     targets: [
         .executableTarget(name: "WampumQuality", dependencies: ["WorkbenchCore"]),
@@ -22,6 +23,7 @@ let package = Package(
         .executableTarget(name: "WampumIntegrity", dependencies: ["WorkbenchCore"]),
         .executableTarget(name: "WampumMCP", dependencies: ["WorkbenchCore"]),
         .executableTarget(name: "WampumVerify", dependencies: ["WorkbenchCore"]),
+        .executableTarget(name: "WampumCLI", dependencies: ["WorkbenchCore"]),
         .testTarget(name: "WorkbenchCoreTests", dependencies: ["WorkbenchCore"]),
         .testTarget(name: "WorkbenchAppTests", dependencies: ["Wampum", "WorkbenchCore"], resources: [.copy("Fixtures/CoinDroppaReleaseReview.expected.md")])
     ]

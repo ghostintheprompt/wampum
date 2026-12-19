@@ -438,6 +438,53 @@ while let line = readLine() {
                     "chain_signals": try jsonObject(report.chainSignals())
                 ]
 
+            case "wampum_ingest_flows":
+                let scope = makeScope(from: args)
+                try scope.validate()
+                guard let rawFormat = (args["format"] as? String)?.lowercased(),
+                      let format = LiveFlowIngestor.Source(rawValue: rawFormat) else {
+                    throw WorkbenchError.invalid("format must be har, caido, mitmproxy, or burp.")
+                }
+                guard let content = args["content"] as? String else {
+                    throw WorkbenchError.invalid("content must be the raw flow export text.")
+                }
+                let now = Date()
+                let start = isoDate(args["window_start"] as? String)
+                let end = isoDate(args["window_end"] as? String)
+                var window: DateInterval?
+                if start != nil || end != nil {
+                    let lower = start ?? isoDate(scope.validFrom) ?? now.addingTimeInterval(-86_400)
+                    let upper = end ?? isoDate(scope.validUntil) ?? now
+                    guard lower <= upper else {
+                        throw WorkbenchError.invalid("Flow window start must not be after its end.")
+                    }
+                    window = DateInterval(start: lower, end: upper)
+                }
+                let report = try LiveFlowIngestor.ingest(
+                    data: Data(content.utf8),
+                    format: format,
+                    scope: scope,
+                    window: window,
+                    now: now
+                )
+                resultPayload = [
+                    "ok": true,
+                    "report": try jsonObject(report),
+                    "correlation": try jsonObject(report.correlation())
+                ]
+
+            case "wampum_verify_bundle":
+                guard let rawPath = args["bundle_path"] as? String,
+                      !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw WorkbenchError.invalid("bundle_path must point to a local attestation bundle directory.")
+                }
+                let bundle = URL(fileURLWithPath: rawPath, isDirectory: true)
+                let verification = try AttestationBundleVerifier.verify(bundleDirectory: bundle)
+                resultPayload = [
+                    "ok": true,
+                    "verification": try jsonObject(verification)
+                ]
+
             case "wampum_synthesize_chains":
                 let scope = makeScope(from: args)
                 try scope.validate()

@@ -36,6 +36,7 @@ struct ToolsPanel: View {
     @State private var aiSubTab: AISubTab = .swarm
     @State private var selectedSwarmTier: AdversarialSwarm.Tier = .tier1Bola
     @State private var importFormat = "auto"
+    @State private var liveFlowFormat: LiveFlowIngestor.Source = .har
 
     @State private var dockerSub = "ps"
     @State private var dockerArgs = "-a"
@@ -450,6 +451,105 @@ struct ToolsPanel: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(model.busy || model.session.researchCase == nil)
+                    }
+                }
+
+                WorkbenchCard(
+                    "Live Flow Ingest",
+                    subtitle: "Bounded HAR 1.2 / Caido / mitmproxy / Burp ingestion inside AuthorizedScope and the engagement window. Raw credential values, query values, cookies, API keys, and response bodies are discarded.",
+                    icon: "waveform.path.ecg",
+                    trailing: {
+                        if model.liveFlowBusy { ProgressView().controlSize(.small) }
+                    }
+                ) {
+                    HStack(spacing: 10) {
+                        Picker("Format", selection: $liveFlowFormat) {
+                            Text("HAR 1.2").tag(LiveFlowIngestor.Source.har)
+                            Text("Caido JSON").tag(LiveFlowIngestor.Source.caido)
+                            Text("mitmproxy JSONL").tag(LiveFlowIngestor.Source.mitmproxy)
+                            Text("Burp XML").tag(LiveFlowIngestor.Source.burp)
+                        }
+                        .frame(width: 190)
+                        Button("Choose Flow Export…") {
+                            let p = NSOpenPanel()
+                            p.canChooseFiles = true
+                            p.allowsMultipleSelection = false
+                            if p.runModal() == .OK, let u = p.url {
+                                model.importLiveFlow(resultsPath: u.path, format: liveFlowFormat)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.liveFlowBusy || model.busy || model.session.researchCase == nil)
+                        Text(model.liveFlowStatus)
+                            .font(.system(size: 11))
+                            .foregroundStyle(WampumPalette.textSecondary)
+                            .lineLimit(2)
+                    }
+
+                    if let report = model.activeLiveFlowReport {
+                        HStack(spacing: 8) {
+                            StatusPill(text: "\(report.flows.count) flow(s)", tone: .info)
+                            StatusPill(text: "\(report.corpus.endpoints.count) endpoint(s)", tone: .neutral)
+                            StatusPill(text: "\(report.graphQLOperations.count) GraphQL op(s)", tone: report.graphQLOperations.isEmpty ? .neutral : .warn)
+                            StatusPill(text: "\(report.correlation().paths.count) path(s)", tone: .ok)
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Sanitized flows")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(WampumPalette.textMuted)
+                            ForEach(Array(report.flows.prefix(12))) { flow in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(flow.displayTarget)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(WampumPalette.textPrimary)
+                                        .textSelection(.enabled)
+                                    Text("status \(flow.statusCode.map { String($0) } ?? "—") · auth \(flow.authHeaderNames.isEmpty ? "none" : flow.authHeaderNames.joined(separator: ", ")) · params \(flow.parameters.map(\.name).joined(separator: ", "))")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(WampumPalette.textMuted)
+                                        .lineLimit(2)
+                                }
+                                .padding(7)
+                                .background(WampumPalette.input)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            }
+                        }
+
+                        if !report.graphQLOperations.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("GraphQL operations")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(WampumPalette.textMuted)
+                                ForEach(Array(report.graphQLOperations.prefix(8))) { operation in
+                                    Text("\(operation.kind.rawValue) \(operation.name) · depth \(operation.depth) · \(operation.sensitiveFields.count) sensitive field(s)")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(WampumPalette.textSecondary)
+                                }
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("AuthContextMatrix persona hints")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(WampumPalette.textMuted)
+                            ForEach(report.personaDiscovery) { hint in
+                                Text("\(hint.role.rawValue) · \(hint.credentialStorage.rawValue) · headers \(hint.observedHeaderNames.isEmpty ? "none" : hint.observedHeaderNames.joined(separator: ", "))")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(WampumPalette.textSecondary)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button("Plan Auth Matrix from Flows") { model.planAuthMatrixFromLiveFlows() }
+                                .disabled(model.authMatrixBusy || model.busy)
+                            Button("Synthesize Chains from Flows") { model.synthesizeLiveFlowChains() }
+                                .disabled(model.busy)
+                            Spacer()
+                        }
+                        Text("\(model.authMatrixStatus) · \(model.exploitChainStatus)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(WampumPalette.textMuted)
+                            .lineLimit(2)
                     }
                 }
 

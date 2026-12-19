@@ -1,16 +1,16 @@
 # Wampum release evidence
 
-## Current main — December 18, 2026
+## Current main — December 19, 2026
 
 Reference verification for the current `main` branch. The authoritative release record is the unified verifier plus the Python sandbox-exec oracle suite.
 
 | Scope | Result |
 |---|---|
-| `WampumVerify` unified verification | **WAMPUM UNIFIED VERIFICATION: 212 passed, 0 failed** |
+| `WampumVerify` unified verification | **WAMPUM UNIFIED VERIFICATION: 224 passed, 0 failed** |
 | Python sandbox-exec worker / independent oracle | **37-test suite, 0 failures** (`python3 -m unittest discover -s scripts`; 16 macOS-only `sandbox-exec` checks skip on Linux and execute on the macOS reference machine) |
-| Swift binary targets | **7 executables**: `Wampum`, `WampumController`, `WampumIntegrity`, `WampumDocument`, `WampumQuality`, `WampumMCP`, `WampumVerify` |
-| Native MCP catalog | **17 tools**, `wampum_scope_check` through `wampum_synthesize_chains` |
-| Native SwiftUI release surface | Access → **Auth Context Matrix**; Findings → **Exploit Chain Synthesizer** with per-chain Include in Report toggles |
+| Swift binary targets | **8 executables**: `Wampum`, `WampumController`, `WampumIntegrity`, `WampumDocument`, `WampumQuality`, `WampumMCP`, `WampumVerify`, `WampumCLI` |
+| Native MCP catalog | **19 tools**, `wampum_scope_check` through `wampum_verify_bundle` |
+| Native SwiftUI release surface | Recon → **Live Flow Ingest**; Access → **Auth Context Matrix**; Findings → **Exploit Chain Synthesizer** with per-chain Include in Report toggles |
 | Source hygiene | `git diff --check` clean; no legacy harness identifiers |
 
 ### Verified subsystems
@@ -26,11 +26,14 @@ Reference verification for the current `main` branch. The authoritative release 
 | `OOBSignalCorrelator` | Bounded, payload-stripped Interactsh DNS/HTTP/SMTP ingestion; canary-to-probe correlation; confirmedSignal promotion; OOB chain/SARIF feed. |
 | `AuthContextMatrix` | Five-persona BOLA/IDOR, BFLA, and broken-revocation planning; memory-only/Keychain credential handles; operator-approved execution. |
 | `ExploitChainSynthesizer` | Review-only multi-step chains from correlation paths plus redacted auth/JWT/probe signals; every step scope-checked. |
+| `LiveFlowIngestor` | Bounded HAR 1.2 / Caido / mitmproxy / Burp ingestion inside `AuthorizedScope` and the engagement window; endpoint, parameter, auth-header-name, and `/graphql` extraction with raw credential, cookie, API-key, query, and response-body stripping. |
+| `WampumCLI` / `SARIFVerifier` / `AttestationBundleVerifier` | Headless correlation, GraphQL, OOB, auth-matrix, chain, flow-ingest, SARIF 2.1.0, and offline `wampum-attestation/v1` bundle verification with unit-tested argument parsing. |
 | `FindingReport` / `SARIFExporter` | Operator-included chain rendering, CWE/OWASP/CVSS mapping, `WAMPUM-EXPLOIT-CHAIN` SARIF rule, and signed bundle propagation. |
 
 ### Native SwiftUI workflows
 
 - **Access → Auth Context Matrix:** refresh the active engagement graph, map existing Keychain-backed BOLA identities by header name only, plan and run the five-persona matrix, inspect `ProbeResponseAnalyzer` tiers, and load a comparison into `RequestReplayer` or `BolaSweep`.
+- **Recon → Import & Leads → Live Flow Ingest:** choose a HAR 1.2, Caido, mitmproxy, or Burp export, inspect sanitized flows, extracted endpoints/parameters, GraphQL operations, correlation paths, and five persona hints, then plan the auth matrix or synthesize chains without executing a request.
 - **Findings → Exploit Chain Synthesizer:** synthesize chains from the active graph and confirmed auth/JWT/probe signals, inspect ordered steps and scope status, toggle **Include in Report** per chain, and export only the included review-only chains.
 
 ### Reproduce
@@ -54,7 +57,7 @@ Reference machine: Apple M4 Mac mini, 16 GB unified memory, macOS 26.6.2, Apple 
 |---|---|
 | Isolated source default suite |93 executed, 86 passed, 7 explicit skips, 0 failures|
 | Same source with local-model/browser/controller flags |93 executed, 90 passed, 3 explicit skips, 0 failures|
-| Fresh release app build (historical 0.1.1) |Passed; all 3 executables bundled in that snapshot; current main ships 7 executables|
+| Fresh release app build (historical 0.1.1) |Passed; all 3 executables bundled in that snapshot; current main ships 8 executables|
 | App signature verification |Ad-hoc signature verified; no notarization or public binary installer|
 | Source privacy selection |No private history/handoff, live state, machine-specific MCP configuration or private case material included|
 

@@ -361,6 +361,44 @@ public enum GraphQLAuditor {
         objectIDs: [String] = ["1", "2"],
         maxOperations: Int = 40
     ) throws -> Audit {
+        try audit(
+            endpoint: endpoint,
+            introspectionData: data,
+            trafficOperations: try traffic.map { try parseOperations($0) } ?? [],
+            scope: scope,
+            objectIDs: objectIDs,
+            maxOperations: maxOperations
+        )
+    }
+
+    /// Audits already-parsed operations, letting `LiveFlowIngestor` hand captured GraphQL
+    /// traffic directly to the auditor without retaining or re-encoding raw request bodies.
+    public static func audit(
+        endpoint: Endpoint,
+        introspection data: Data?,
+        parsedOperations: [Operation],
+        scope: AuthorizedScope,
+        objectIDs: [String] = ["1", "2"],
+        maxOperations: Int = 40
+    ) throws -> Audit {
+        try audit(
+            endpoint: endpoint,
+            introspectionData: data,
+            trafficOperations: parsedOperations,
+            scope: scope,
+            objectIDs: objectIDs,
+            maxOperations: maxOperations
+        )
+    }
+
+    private static func audit(
+        endpoint: Endpoint,
+        introspectionData data: Data?,
+        trafficOperations: [Operation],
+        scope: AuthorizedScope,
+        objectIDs: [String],
+        maxOperations: Int
+    ) throws -> Audit {
         try scope.validate()
         guard let url = URL(string: endpoint.url),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -370,9 +408,8 @@ public enum GraphQLAuditor {
         _ = try scope.authorize(url, explicitPort: url.port, explicitPath: url.path)
 
         let introspection = try data.map { try parseIntrospection($0) }
-        let trafficOps = try traffic.map { try parseOperations($0) } ?? []
         let generated = introspection.map { introspectionOperations(from: $0) } ?? []
-        let operations = mergeOperations(generated + trafficOps, limit: max(1, min(maxOperations, maxOperations)))
+        let operations = mergeOperations(generated + trafficOperations, limit: max(1, min(maxOperations, maxOperations)))
         guard introspection != nil || !operations.isEmpty else {
             throw WorkbenchError.invalid("GraphQL audit needs introspection JSON or raw query/mutation traffic.")
         }

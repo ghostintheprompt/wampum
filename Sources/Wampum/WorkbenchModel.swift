@@ -168,6 +168,10 @@ private struct BuildContextManifest {
     @Published var jwtContextTarget=""
     @Published var probeVerdicts:[ProbeResponseAnalyzer.Verdict]=[]
     @Published var exploitChainReport:ExploitChainSynthesizer.Report?
+    @Published var liveFlowReport:LiveFlowIngestor.Report?
+    @Published var liveFlowStatus="No live flows ingested."
+    @Published var liveFlowBusy=false
+    var liveFlowCaseID:String?
     @Published var exploitChainStatus="No exploit chains synthesized."
     @Published var includedExploitChainIDs:Set<String>=[]
     var correlationSources:[CorrelationSourceRecord]=[]

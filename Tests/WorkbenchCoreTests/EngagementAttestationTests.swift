@@ -79,6 +79,23 @@ final class EngagementAttestationTests: XCTestCase {
         XCTAssertEqual(fixture.envelope.payload.reportHTMLSHA256, EngagementAttestation.sha256Hex(Data(fixture.report.html.utf8)))
     }
 
+    func testBundleVerifierReadsEnvelopeAndVerifiesEvidence() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let report = try AttestationBundleVerifier.verify(bundleDirectory: fixture.bundle)
+        XCTAssertTrue(report.valid)
+        XCTAssertEqual(report.evidenceVerifiedOnDisk, 1)
+        XCTAssertEqual(report.bundlePath, fixture.bundle.path)
+        XCTAssertFalse(report.keyFingerprint.isEmpty)
+    }
+
+    func testBundleVerifierRejectsMissingEnvelope() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertThrowsError(try AttestationBundleVerifier.verify(bundleDirectory: root))
+    }
+
     func testTamperedSARIFAndHTMLAreRejected() throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
