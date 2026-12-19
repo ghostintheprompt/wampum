@@ -47,7 +47,7 @@ enum WorkbenchSurface: String, CaseIterable, Identifiable {
         case "browser": return .browser
         case "tools", "recon", "artex": return .recon
         case "access": return .access
-        case "ai", "swarm", "swarm": return .swarm
+        case "ai", "swarm": return .swarm
         case "wireless": return .wireless
         case "findings": return .findings
         default: return .code
