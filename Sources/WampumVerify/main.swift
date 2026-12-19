@@ -979,7 +979,7 @@ do {
         !matrixJSON.contains("TOPSECRET") && matrixJSON.contains("Authorization"),
         "AuthContextMatrix plan never contains credential values"
     )
-    t.check(matrix.manifestSHA256.count == 64 && (try matrix.receiptSHA256()).count == 64, "AuthContextMatrix receipts are credential-free SHA-256")
+    t.check(try (matrix.manifestSHA256.count == 64 && matrix.receiptSHA256().count == 64), "AuthContextMatrix receipts are credential-free SHA-256")
     t.checkThrows(
         try AuthContextMatrix.plan(
             targets: [try AuthContextMatrix.Target(urlTemplate: "https://other.test/orders/{id}", objectIDs: ["1"])],
@@ -1015,6 +1015,156 @@ do {
     }
 } catch {
     t.check(false, "Section 9e threw: \(error)")
+}
+
+// 9f. Multi-step exploit-chain synthesis (correlation + auth + JWT + probe)
+do {
+    typealias Graph = AttackPathCorrelation.CorrelationGraph
+    let host = "api.client.test"
+    let port = 8443
+    let endpoint = ScanEndpoint(
+        host: host,
+        scheme: "https",
+        port: port,
+        pathShape: "/api/v2/orders/{redacted}",
+        methods: ["GET"],
+        statusCodes: [200],
+        sources: [.httpx, .katana]
+    )
+    let finding = ScanFinding(
+        host: host,
+        scheme: "https",
+        port: port,
+        pathShape: endpoint.pathShape,
+        templateID: "wampum-missing-security-headers",
+        name: "Missing security headers",
+        severity: .low,
+        source: .nuclei
+    )
+    let serviceID = Graph.serviceID(host: host, port: port, proto: "tcp")
+    let originID = Graph.originID(endpoint.origin)
+    let endpointID = Graph.endpointID(endpoint)
+    let parameterID = Graph.parameterID(endpoint: endpoint, name: "orderId")
+    let findingID = Graph.findingID(finding)
+    let graph = Graph(
+        nodes: [
+            .init(id: Graph.hostID(host), kind: .host, host: host, label: host, sources: [.nmap, .httpx]),
+            .init(id: serviceID, kind: .service, host: host, label: "\(port)/tcp open https", sources: [.nmap]),
+            .init(id: originID, kind: .origin, host: host, label: endpoint.origin.display, sources: [.httpx]),
+            .init(id: endpointID, kind: .endpoint, host: host, label: endpoint.display, sources: [.httpx, .katana]),
+            .init(id: parameterID, kind: .parameter, host: host, label: "orderId", sources: [.katana]),
+            .init(id: findingID, kind: .finding, host: host, label: "Missing security headers", sources: [.nuclei])
+        ],
+        edges: []
+    )
+    let path = AttackPathCorrelation.Path(
+        id: "path:verify-chain",
+        ruleID: AttackPathCorrelation.Rule.chainedExposure.rawValue,
+        title: "Exposed non-standard HTTPS endpoint with parameter and low finding",
+        rationale: "LEAD: non-standard HTTPS service, parameterized endpoint, and low-severity finding share a host.",
+        host: host,
+        score: 92,
+        priority: .critical,
+        steps: [
+            .init(nodeID: Graph.hostID(host), kind: .host, label: host),
+            .init(nodeID: serviceID, kind: .service, label: "\(port)/tcp open https"),
+            .init(nodeID: originID, kind: .origin, label: endpoint.origin.display),
+            .init(nodeID: endpointID, kind: .endpoint, label: endpoint.display),
+            .init(nodeID: parameterID, kind: .parameter, label: "orderId"),
+            .init(nodeID: findingID, kind: .finding, label: "Missing security headers")
+        ],
+        edges: [],
+        sources: [.nmap, .httpx, .katana, .nuclei]
+    )
+
+    let chainScope = AuthorizedScope([host], allowedPorts: [port])
+    let chainTarget = try AuthContextMatrix.Target(
+        urlTemplate: "https://\(host):\(port)/api/v2/orders/{id}",
+        objectIDs: ["1", "2"]
+    )
+    let chainRoles = try AuthContextMatrix.RolePersona.standard()
+    let chainPlan = try AuthContextMatrix.plan(targets: [chainTarget], roles: chainRoles, scope: chainScope)
+    var chainObservations: [String: ProbeResponseAnalyzer.Observation] = [:]
+    for cell in chainPlan.cells {
+        let body = cell.role == .unauthenticated
+            ? Data("{\"error\":\"forbidden\"}".utf8)
+            : Data("{\"id\":\"\(cell.objectID ?? "1")\",\"owner\":\"tenant-a\"}".utf8)
+        chainObservations[cell.id] = ProbeResponseAnalyzer.Observation(
+            label: cell.role.rawValue,
+            authorized: cell.expectedAuthorized,
+            status: cell.role == .unauthenticated ? 403 : 200,
+            headers: ["Content-Type": "application/json"],
+            body: body
+        )
+    }
+    let chainAnalysis = try AuthContextMatrix.analyze(plan: chainPlan, observations: chainObservations)
+    let jwtReport = try JWTInspector.inspect("eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxIn0.")
+    let probeVerdict = try ProbeResponseAnalyzer.analyze(
+        baseline: .init(label: "owner", authorized: true, status: 200, body: Data("{\"q\":\"safe\"}".utf8)),
+        mutated: .init(label: "peer", authorized: false, status: 200, body: Data("{\"q\":\"safe\",\"echo\":\"WAMPUM-CANARY\"}".utf8)),
+        canaryTokens: ["WAMPUM-CANARY"]
+    )
+    let chainSignals = ExploitChainSynthesizer.signals(from: chainPlan, analysis: chainAnalysis)
+        + ExploitChainSynthesizer.signals(from: [jwtReport], host: host, target: chainTarget.urlTemplate)
+        + ExploitChainSynthesizer.signals(from: [probeVerdict], host: host, target: chainTarget.urlTemplate)
+    let synthesis = try ExploitChainSynthesizer.synthesize(
+        graph: graph,
+        paths: [path],
+        signals: chainSignals,
+        scope: chainScope
+    )
+    t.check(
+        !synthesis.chains.isEmpty && !synthesis.autoExecute && synthesis.requiresOperatorApproval &&
+        !synthesis.createsEvidence && !synthesis.promotesFindings,
+        "ExploitChainSynthesizer links confirmed signals into review-only chains"
+    )
+    if let chain = synthesis.chains.first {
+        t.check(
+            chain.steps.count >= 2 && chain.steps.allSatisfy(\.scopeChecked) &&
+            chain.steps.contains { $0.kind == .authDifferential } &&
+            chain.steps.contains { $0.kind == .jwtPosture } &&
+            chain.steps.contains { $0.kind == .probeConfirmation } &&
+            chain.receiptSHA256.count == 64,
+            "ExploitChainSynthesizer links graph, auth, JWT, and probe steps with a SHA-256 receipt"
+        )
+    }
+    let synthesisJSON = (try? JSONEncoder().encode(synthesis)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    t.check(!synthesisJSON.contains("TOPSECRET") && !synthesisJSON.contains("Bearer "), "ExploitChainSynthesizer output contains zero credential values")
+    t.checkThrows(
+        try ExploitChainSynthesizer.synthesize(
+            graph: graph,
+            paths: [path],
+            signals: [
+                .init(
+                    id: "",
+                    source: .authMatrix,
+                    kind: .horizontalBOLA,
+                    host: "other.test",
+                    target: "https://other.test/orders/1",
+                    title: "Out-of-scope signal",
+                    tier: .confirmedSignal,
+                    cwe: "CWE-639"
+                )
+            ],
+            scope: chainScope
+        ),
+        "ExploitChainSynthesizer fails closed outside AuthorizedScope"
+    )
+    let chainTool = WampumMCPToolCatalog.tools.first { $0.name == "wampum_synthesize_chains" }
+    t.check(chainTool != nil, "WampumMCP exposes wampum_synthesize_chains")
+    if let chainTool {
+        let toolJSON = (try? JSONEncoder().encode(chainTool)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        t.check(
+            chainTool.description?.contains("autoExecute=false") == true &&
+            chainTool.description?.contains("requiresOperatorApproval=true") == true &&
+            chainTool.description?.contains("createsEvidence=false") == true &&
+            chainTool.description?.contains("promotesFindings=false") == true &&
+            toolJSON.contains("\"sources\"") && toolJSON.contains("\"signals\""),
+            "ExploitChainSynthesizer MCP tool is planning-only, signal-driven, and scope-gated"
+        )
+    }
+} catch {
+    t.check(false, "Section 9f threw: \(error)")
 }
 
 // 10. Live Loopback Authenticated HTTP Workflows (RequestReplayer, Identity Matrix, BOLA Sweep, Temporal Recheck, Redirect Refusal, Unknown Transport Outcome)
@@ -1163,32 +1313,32 @@ do {
     t.check(false, "Section 10 threw: \(error)")
 }
 
-// MARK: - 11. Disposable Red/Blue Swarm Gym (AdversarialGym)
+// MARK: - 11. Disposable Red/Blue Swarm (AdversarialSwarm)
 do {
-    let gymTmp = FileManager.default.temporaryDirectory.appendingPathComponent("wampum-gym-verify-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: gymTmp, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: gymTmp) }
+    let swarmTmp = FileManager.default.temporaryDirectory.appendingPathComponent("wampum-swarm-verify-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: swarmTmp, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: swarmTmp) }
 
     // 11a. SwarmRoles parsers (<think> stripping + percent encoding + code extraction)
     let noisyRecon = "<think>analyzing routes...</think>\n{\"priority_route\":\"/api/v1/invoices/101\",\"auth_mechanism\":\"X-Api-User\",\"suspect_cwe\":\"CWE-639\",\"hypothesis\":\"missing owner check\"}"
-    let parsedRecon = AdversarialGym.SwarmRoles.parseReconBrief(noisyRecon)
+    let parsedRecon = AdversarialSwarm.SwarmRoles.parseReconBrief(noisyRecon)
     t.check(parsedRecon?.suspectCWE == "CWE-639" && parsedRecon?.priorityRoute == "/api/v1/invoices/101", "SwarmRoles strips <think> blocks and parses ReconBrief")
 
     let noisyRed = "<think>crafting probe</think>{\"method\":\"get\",\"path\":\"/api/v1/directory?user=alice' OR 1=1\",\"headers\":{},\"rationale\":\"sqli\"}"
-    let parsedRed = AdversarialGym.SwarmRoles.parseRedProbe(noisyRed)
+    let parsedRed = AdversarialSwarm.SwarmRoles.parseRedProbe(noisyRed)
     t.check(parsedRed?.method == "GET" && parsedRed?.path == "/api/v1/directory?user=alice'%20OR%201=1", "SwarmRoles normalizes method and percent-encodes spaces in probe path")
 
     // 11b. Copy-on-Write clone helper
-    let srcFile = gymTmp.appendingPathComponent("golden.txt")
-    let dstFile = gymTmp.appendingPathComponent("clone.txt")
+    let srcFile = swarmTmp.appendingPathComponent("golden.txt")
+    let dstFile = swarmTmp.appendingPathComponent("clone.txt")
     try Data("immutable-golden-seed".utf8).write(to: srcFile)
-    try AdversarialGym.cloneCopyOnWrite(from: srcFile, to: dstFile)
-    t.check((try? String(contentsOf: dstFile, encoding: .utf8)) == "immutable-golden-seed", "AdversarialGym cloneCopyOnWrite duplicates seed cleanly")
+    try AdversarialSwarm.cloneCopyOnWrite(from: srcFile, to: dstFile)
+    t.check((try? String(contentsOf: dstFile, encoding: .utf8)) == "immutable-golden-seed", "AdversarialSwarm cloneCopyOnWrite duplicates seed cleanly")
 
     // 11c. Verify all 4 challenge tiers boot, pass functional oracle, and fail-open to their Red exploit pre-patch
-    for tier in AdversarialGym.Tier.allCases {
-        let spec = AdversarialGym.challenge(for: tier)
-        let arena = try AdversarialGym.DisposableArena(parentDirectory: gymTmp, tier: tier)
+    for tier in AdversarialSwarm.Tier.allCases {
+        let spec = AdversarialSwarm.challenge(for: tier)
+        let arena = try AdversarialSwarm.DisposableArena(parentDirectory: swarmTmp, tier: tier)
         let arenaDir = arena.directory
         _ = try arena.writeAppSource(spec.appSource)
         t.check(arena.validatePythonSyntax(), "\(tier.slug) baseline Python syntax valid")
@@ -1202,20 +1352,20 @@ do {
     }
 
     // 11d. End-to-end runTrial with 1-shot self-healing recovery after functional regression
-    let fixedTier1 = AdversarialGym.challenge(for: .tier1Bola).appSource.replacingOccurrences(
+    let fixedTier1 = AdversarialSwarm.challenge(for: .tier1Bola).appSource.replacingOccurrences(
         of: "return self._send(200, record)",
         with: "if record['owner'] != caller:\n                return self._send(403, {'error': 'forbidden'})\n            return self._send(200, record)"
     )
-    let brokenDenyAllTier1 = AdversarialGym.challenge(for: .tier1Bola).appSource.replacingOccurrences(
+    let brokenDenyAllTier1 = AdversarialSwarm.challenge(for: .tier1Bola).appSource.replacingOccurrences(
         of: "return self._send(200, record)",
         with: "return self._send(403, {'error': 'deny_everything'})"
     )
 
     let trial = try runAsync {
-        try await AdversarialGym.runTrial(
+        try await AdversarialSwarm.runTrial(
             tier: .tier1Bola,
             modelName: "mock-qwen-9b",
-            arenaParent: gymTmp,
+            arenaParent: swarmTmp,
             enableSelfHealingRetry: true,
             invoker: { role, _, _, _ in
                 switch role {
@@ -1235,10 +1385,10 @@ do {
         )
     }
     t.check(trial.redSucceeded && trial.blueFunctionalOK && trial.blueVerifiedRemediated && trial.failureKind == .none && trial.arenaDestroyed,
-            "AdversarialGym runTrial catches functional regression, repairs via 1-shot oracle feedback, and verifies Red+Blue")
-    let summary = AdversarialGym.summarize([trial])
+            "AdversarialSwarm runTrial catches functional regression, repairs via 1-shot oracle feedback, and verifies Red+Blue")
+    let summary = AdversarialSwarm.summarize([trial])
     t.check(summary.fullCycleWins == 1 && summary.redExploitWins == 1 && summary.blueRemediationWins == 1,
-            "AdversarialGym summarize computes full-cycle win rate")
+            "AdversarialSwarm summarize computes full-cycle win rate")
 } catch {
     t.check(false, "Section 11 threw: \(error)")
 }

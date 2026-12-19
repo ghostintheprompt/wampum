@@ -127,6 +127,32 @@ public enum WampumMCPToolCatalog {
                 "object_ids": array(of: string("Object identifier to test across peer tenants."), description: "Optional object IDs for horizontal BOLA/IDOR comparisons (default 1,2)."),
                 "max_cells": integer("Maximum role/object cells to plan (default 256, capped at 512).")
             ], required: ["sources"], includeScope: true)
+        ),
+        MCPTool(
+            name: "wampum_synthesize_chains",
+            description: "Synthesize multi-step exploit-chain proposals from scope-gated correlation paths and redacted signals produced by AuthContextMatrix, JWTInspector, and ProbeResponseAnalyzer. Read-only: autoExecute=false, requiresOperatorApproval=true, createsEvidence=false, promotesFindings=false. Every step is AuthorizedScope-checked; credential values are never accepted.",
+            inputSchema: schema([
+                "sources": scanSourcesSchema(),
+                "signals": array(
+                    of: objectSchema(
+                        properties: [
+                            "source": enumeration(["correlation", "authMatrix", "jwtInspector", "probeAnalyzer"], "Signal producer."),
+                            "kind": enumeration(["correlationLead", "horizontalBOLA", "verticalBFLA", "brokenRevocation", "jwtUnsigned", "jwtKeyInjection", "jwtWeakAlgorithm", "probeReflection", "probeTiming", "probeDifferential"], "Redacted signal kind."),
+                            "host": string("Observed host for the signal."),
+                            "target": string("Authorized URL or URL template; credential values are redacted."),
+                            "title": string("Short redacted signal title."),
+                            "detail": string("Optional redacted signal detail; credential values are redacted."),
+                            "tier": enumeration(["confirmedSignal", "ambiguous", "noise"], "Optional ProbeResponseAnalyzer confidence tier."),
+                            "cwe": string("Optional CWE identifier."),
+                            "evidence_ids": array(of: string("Opaque evidence or receipt ID."), description: "Optional opaque evidence identifiers.")
+                        ],
+                        description: "One redacted signal from correlation, auth-matrix, JWT, or probe analysis.",
+                        required: ["source", "kind", "host", "target"]
+                    ),
+                    description: "Redacted signals to link with correlation paths. Credential values are never accepted."
+                ),
+                "max_chains": integer("Maximum chains to return (default 20, capped at 100).")
+            ], required: ["sources"], includeScope: true)
         )
     ]
 
@@ -176,6 +202,14 @@ public enum WampumMCPToolCatalog {
 
     private static func boolean(_ description: String) -> JSONValue {
         .object(["type": .string("boolean"), "description": .string(description)])
+    }
+
+    private static func enumeration(_ values: [String], _ description: String) -> JSONValue {
+        .object([
+            "type": .string("string"),
+            "enum": .array(values.map { .string($0) }),
+            "description": .string(description)
+        ])
     }
 
     private static func array(of items: JSONValue, description: String) -> JSONValue {

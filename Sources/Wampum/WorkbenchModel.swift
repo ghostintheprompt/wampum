@@ -152,10 +152,10 @@ private struct BuildContextManifest {
     @Published var showNewEngagementSheet=false
     @Published var showIntegritySheet=false
     @Published var showControllerSheet=false
-    @Published var gymResults:[AdversarialGym.TrialResult]=[]
-    @Published var gymBusy=false
-    @Published var gymStageStatus="Disposable Red/Blue Swarm Gym idle."
-    @Published var gymSelfHealing=true
+    @Published var swarmResults:[AdversarialSwarm.TrialResult]=[]
+    @Published var swarmBusy=false
+    @Published var swarmStageStatus="Disposable Red/Blue Swarm idle."
+    @Published var swarmSelfHealing=true
     let playtestLab=PlaytestLabServer()
     func showConfirmationForReconPlan(_ plan:ReconControl.Plan,caseID:String?,contractHash:String?){
         pendingReconPlan=plan;pendingReconCaseID=caseID;pendingReconContractHash=contractHash;showReconConfirmation=true
@@ -244,9 +244,9 @@ private struct BuildContextManifest {
         controller=ControllerModel(directory:directory)
         dockerPath=DockerControl.detect()?.path ?? ""
         do { toolReceipts = try ToolReceiptStore(root:directory).load() } catch { toolReceipts = [] }
-        if let gymData = try? Data(contentsOf: directory.appendingPathComponent("gym-telemetry.json")),
-           let savedGym = try? JSONDecoder().decode([AdversarialGym.TrialResult].self, from: gymData) {
-            gymResults = savedGym
+        if let swarmData = try? Data(contentsOf: directory.appendingPathComponent("swarm-telemetry.json")),
+           let savedSwarm = try? JSONDecoder().decode([AdversarialSwarm.TrialResult].self, from: swarmData) {
+            swarmResults = savedSwarm
         }
         integrity=IntegrityModel(directory:directory,initialBaseline:ProcessInfo.processInfo.environment["WAMPUM_INTEGRITY_BASELINE"].map{URL(fileURLWithPath:$0)})
         recentProjects = Self.loadRecentProjects(from: directory)
@@ -677,7 +677,7 @@ private struct BuildContextManifest {
         let savedContext = session.context
         let fm = FileManager.default
         let root = store.directory
-        for item in ["checkpoints", "scenarios", "file-backups", "patch-backups", "images", "recent-projects.json", "network-events.jsonl", "gym-telemetry.json"] {
+        for item in ["checkpoints", "scenarios", "file-backups", "patch-backups", "images", "recent-projects.json", "network-events.jsonl", "swarm-telemetry.json"] {
             try? fm.removeItem(at: root.appendingPathComponent(item))
         }
         if let contents = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
@@ -697,7 +697,7 @@ private struct BuildContextManifest {
         projectSearchResults = []
         rankedReconLeads = []
         rankedReconLeadCount = 0
-        gymResults = []
+        swarmResults = []
         networkEvents = []
         lastCheck = nil
         command = ""

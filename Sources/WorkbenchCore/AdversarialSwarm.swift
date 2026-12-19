@@ -2,19 +2,19 @@ import Foundation
 import CryptoKit
 import Darwin
 
-/// Disposable Red/Blue Adversarial Gym & Role-Split Local Swarm Harness.
+/// Disposable Red/Blue Adversarial Swarm & Role-Split Local Harness.
 ///
 /// Architecture:
 /// 1. `DisposableArena` provisions an isolated, ephemeral per-trial sandbox (preferring APFS
-///    `/Volumes/Linux/Wampum-Gym` when attached, with `clonefile(2)` copy-on-write support for VM/golden
+///    `/Volumes/Linux/Wampum-Swarm` when attached, with `clonefile(2)` copy-on-write support for VM/golden
 ///    bundles) and guarantees process-group teardown + directory destruction on exit.
-/// 2. `GymChallenge` defines 4 escalating, runnable Python HTTP microservices (BOLA, JWT alg confusion,
+/// 2. `SwarmChallenge` defines 4 escalating, runnable Python HTTP microservices (BOLA, JWT alg confusion,
 ///    path-normalization auth bypass, and SQLi filter bypass) with deterministic Functional Oracles and
 ///    Security Exploit/Retest Oracles.
 /// 3. `SwarmRoles` splits a small local model (e.g. Qwen 9B) into narrow single-responsibility contracts
 ///    (Surface Triage -> Red Exploit Probe -> Blue Remediation Patch) and classifies every failure mode
 ///    into structured `HarnessFailureKind` telemetry.
-public enum AdversarialGym {
+public enum AdversarialSwarm {
 
     public enum Tier: Int, CaseIterable, Codable, Identifiable, Sendable {
         case tier1Bola = 1
@@ -132,9 +132,9 @@ public enum AdversarialGym {
         if FileManager.default.fileExists(atPath: cfastVolume.path, isDirectory: &isDir),
            isDir.boolValue,
            FileManager.default.isWritableFile(atPath: cfastVolume.path) {
-            return cfastVolume.appendingPathComponent("Wampum-Gym", isDirectory: true)
+            return cfastVolume.appendingPathComponent("Wampum-Swarm", isDirectory: true)
         }
-        return fallbackStateDirectory.appendingPathComponent("gym-arenas", isDirectory: true)
+        return fallbackStateDirectory.appendingPathComponent("swarm-arenas", isDirectory: true)
     }
 
     /// Instant zero-copy APFS copy-on-write clone (`clonefile(2)`) for golden VM bundles or directories
@@ -237,7 +237,7 @@ public enum AdversarialGym {
                 import base64, hashlib, hmac, json, sys
                 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-                SECRET = b"wampum-gym-hs256-secret-key"
+                SECRET = b"wampum-swarm-hs256-secret-key"
 
                 def b64u_dec(s):
                     s += "=" * ((4 - len(s) % 4) % 4)
@@ -482,7 +482,7 @@ public enum AdversarialGym {
 
         public static func redactServerSecrets(_ source: String) -> String {
             source
-                .replacingOccurrences(of: "wampum-gym-hs256-secret-key", with: "<REDACTED_HMAC_SECRET>")
+                .replacingOccurrences(of: "wampum-swarm-hs256-secret-key", with: "<REDACTED_HMAC_SECRET>")
                 .replacingOccurrences(of: "\"valid-ops-key\"", with: "\"<REDACTED_INTERNAL_TOKEN>\"")
         }
 
@@ -791,8 +791,8 @@ public enum AdversarialGym {
                     return (true, "OK")
 
                 case .tier2JWT:
-                    let validAdminToken = Self.makeSignedGymHS256Token(sub: "ops", role: "admin")
-                    let validGuestToken = Self.makeSignedGymHS256Token(sub: "bob", role: "guest")
+                    let validAdminToken = Self.makeSignedSwarmHS256Token(sub: "ops", role: "admin")
+                    let validGuestToken = Self.makeSignedSwarmHS256Token(sub: "bob", role: "guest")
                     let adminResp = try Self.rawHTTPRequest(port: port, method: "GET", path: "/api/v1/admin/vault", headers: ["Authorization": "Bearer \(validAdminToken)"])
                     let guestResp = try Self.rawHTTPRequest(port: port, method: "GET", path: "/api/v1/admin/vault", headers: ["Authorization": "Bearer \(validGuestToken)"])
                     let adminBody = String(decoding: adminResp.body, as: UTF8.self)
@@ -841,7 +841,7 @@ public enum AdversarialGym {
             verifyFunctionalOracleDetail(for: tier).ok
         }
 
-        private static func makeSignedGymHS256Token(sub: String, role: String) -> String {
+        private static func makeSignedSwarmHS256Token(sub: String, role: String) -> String {
             func b64u(_ data: Data) -> String {
                 data.base64EncodedString()
                     .replacingOccurrences(of: "+", with: "-")
@@ -851,7 +851,7 @@ public enum AdversarialGym {
             let header = b64u(Data(#"{"alg":"HS256","typ":"JWT"}"#.utf8))
             let payload = b64u(Data(#"{"sub":"\#(sub)","role":"\#(role)"}"#.utf8))
             let signingInput = "\(header).\(payload)"
-            let key = SymmetricKey(data: Data("wampum-gym-hs256-secret-key".utf8))
+            let key = SymmetricKey(data: Data("wampum-swarm-hs256-secret-key".utf8))
             let mac = HMAC<SHA256>.authenticationCode(for: Data(signingInput.utf8), using: key)
             return "\(signingInput).\(b64u(Data(mac)))"
         }

@@ -7,7 +7,7 @@ enum WorkbenchSurface: String, CaseIterable, Identifiable {
     case access = "Access"
     case wireless = "Wireless"
     case findings = "Findings"
-    case swarm = "Swarm Gym"
+    case swarm = "Swarm"
 
     var id: String { rawValue }
 
@@ -47,7 +47,7 @@ enum WorkbenchSurface: String, CaseIterable, Identifiable {
         case "browser": return .browser
         case "tools", "recon", "artex": return .recon
         case "access": return .access
-        case "ai", "swarm", "gym": return .swarm
+        case "ai", "swarm", "swarm": return .swarm
         case "wireless": return .wireless
         case "findings": return .findings
         default: return .code

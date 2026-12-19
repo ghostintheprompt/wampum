@@ -656,7 +656,7 @@ if __name__ == "__main__":
             guard !trimmedCmd.isEmpty else {
                 throw WorkbenchError.invalid("Provide a functional test/build command (e.g. 'python3 -m unittest' or 'swift test') to verify the patch.")
             }
-            let baseParent = stagingParent ?? AdversarialGym.defaultArenaParent(fallbackStateDirectory: FileManager.default.temporaryDirectory)
+            let baseParent = stagingParent ?? AdversarialSwarm.defaultArenaParent(fallbackStateDirectory: FileManager.default.temporaryDirectory)
             try FileManager.default.createDirectory(at: baseParent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let stagingRoot = baseParent.appendingPathComponent("remediation-\(UUID().uuidString)", isDirectory: true)
             var destroyed = false

@@ -28,8 +28,8 @@ Named after finding wampum in the mud and reeds near Kennedy Airport growing up.
 | **Sanitizing Importers & ARTEX** (`ArtexWorkflow`, `*Import`) | Scope-filtered, header/cookie/query-stripped ingestion (`32 MB` / `5,000`-record cap) for `nmap`, `ffuf`, `semgrep`, `gau`, `httpx`, `nuclei`, `katana`, `dalfox`, `caido`, and `mitmproxy`. Feeds `ArtexWorkflow`'s deduplicated Asset + 5-stage Intent graphs under `NoiseGovernor` budgets. |
 | **Access, Headers & Offline Audit** (`AuthContextMatrix`, `RequestReplayer`, `BolaSweep`) | Multi-role authorization differential planning across `unauthenticated`, `lowPrivilege`, `peerTenant`, `highPrivilege`, and `revokedSession` personas, with horizontal BOLA/IDOR, vertical BFLA, and broken-token-revocation comparisons. Credentials stay in memory-only handles or macOS Keychain accounts and are excluded from plan and receipt hashes. Also non-redirecting `BolaSweep` and `RequestReplayer` matrices (reusable headers in macOS Keychain via non-blocking `kSecUseAuthenticationUISkip`), temporal revocation rechecks, CNAME takeover triage, `JWTInspector`, `BundleExposureScanner`, `PassiveHTTPHeaderAuditor` (paste or scoped `GET` + `hostReceipt` pin), and a 1-click loopback `PlaytestLabServer`. |
 | **802.11 Wireless Capture** (`UTMControl`, `GuestReadiness`) | Manages Linux UTM guests (`utmctl` AppleEvents or `SSHRunner`), verifies USB `VID:PID` (`8812au`) and managed-mode recovery, enforces channel/BSSID RoE locks, and validates SHA-256 `.cap` manifests before pinning. |
-| **AI Probes & Red/Blue Swarm Gym** (`AdversarialGym`, `AIRedTeam`) | Endpoint discovery, prompt-injection/RAG/agency boundary suites, and a disposable Swarm Gym (preferring APFS copy-on-write arenas on `/Volumes/Linux/Wampum-Gym`) running role-split local workers (`Surface Triage → Red Probe → Function-Scoped Blue Patch → Functional & Retest Oracles`) across live `CWE-639`, `CWE-347`, `CWE-22`, and `CWE-89` services. |
-| **Findings, Retest & Attestation** (`FindingReport`, `EngagementAttestation`) | In-app evidence-to-claim promotion, deterministic FIRST.org `CVSS v3.1`, 39-CWE OWASP Web 2021 / API 2023 / LLM 2025 mapping, scoped remediation retest pairing (`REMEDIATED_VERIFIED`), strict OASIS `SARIF 2.1.0` with partial fingerprints and embedded `hostReceipt` SHA-256 digests, sanitized Markdown/HTML narratives with curl reproductions, and `Ed25519` + RFC 6962 Merkle-signed archives. |
+| **AI Probes & Red/Blue Swarm** (`AdversarialSwarm`, `AIRedTeam`) | Endpoint discovery, prompt-injection/RAG/agency boundary suites, and a disposable Swarm (preferring APFS copy-on-write arenas on `/Volumes/Linux/Wampum-Swarm`) running role-split local workers (`Surface Triage → Red Probe → Function-Scoped Blue Patch → Functional & Retest Oracles`) across live `CWE-639`, `CWE-347`, `CWE-22`, and `CWE-89` services. |
+| **Findings, Retest & Attestation** (`FindingReport`, `ExploitChainSynthesizer`, `EngagementAttestation`) | In-app evidence-to-claim promotion, deterministic FIRST.org `CVSS v3.1`, 39-CWE OWASP Web 2021 / API 2023 / LLM 2025 mapping, scoped remediation retest pairing (`REMEDIATED_VERIFIED`), strict OASIS `SARIF 2.1.0` with partial fingerprints and embedded `hostReceipt` SHA-256 digests, sanitized Markdown/HTML narratives with curl reproductions, review-only multi-step exploit-chain proposals rendered in Markdown/HTML/SARIF, and `Ed25519` + RFC 6962 Merkle-signed archives. |
 
 ---
 
@@ -51,13 +51,15 @@ python3 path/to/wampum-engagement-<CASE>-<STAMP>/verify-bundle.py
 
 ## Native MCP Server (`WampumMCP`)
 
-`.build/release/WampumMCP` implements MCP `2025-03-26` over JSON-RPC 2.0 stdio with full JSON Schema `inputSchema` definitions and `CallToolResult` (`content` + `structuredContent` + `isError`) envelopes across 14 tools:
+`.build/release/WampumMCP` implements MCP `2025-03-26` over JSON-RPC 2.0 stdio with full JSON Schema `inputSchema` definitions and `CallToolResult` (`content` + `structuredContent` + `isError`) envelopes across 15 tools:
 
-`wampum_scope_check` · `wampum_audit_jwt` · `wampum_scan_bundle` · `wampum_audit_headers` · `wampum_calculate_cvss` · `wampum_finding_gate` · `wampum_triage_cname` · `wampum_artex_plan` · `wampum_plan_recon` · `wampum_import_report` · `wampum_correlate_scans` · `wampum_plan_lead_probes` · `wampum_mutate_probe` · `wampum_plan_auth_matrix`
+`wampum_scope_check` · `wampum_audit_jwt` · `wampum_scan_bundle` · `wampum_audit_headers` · `wampum_calculate_cvss` · `wampum_finding_gate` · `wampum_triage_cname` · `wampum_artex_plan` · `wampum_plan_recon` · `wampum_import_report` · `wampum_correlate_scans` · `wampum_plan_lead_probes` · `wampum_mutate_probe` · `wampum_plan_auth_matrix` · `wampum_synthesize_chains`
 
 Correlation bridge: `wampum_correlate_scans` ingests saved Nuclei, Nmap, ffuf, Katana, and HTTPX output into a normalized, scope-gated corpus and returns graph-chaining paths. `wampum_plan_lead_probes` converts high-priority LEADS (`chainedExposure`, `chainedAccessControl`, `parameterizedLiveSurface`) into scope-checked, redirect-refusing request and BOLA templates. Neither tool executes a probe, creates evidence, or promotes a finding; operator approval remains mandatory.
 
 Authorization differential matrix: `wampum_plan_auth_matrix` turns correlated endpoints into a bounded plan across `unauthenticated`, `lowPrivilege`, `peerTenant`, `highPrivilege`, and `revokedSession` personas. It derives horizontal BOLA/IDOR, vertical BFLA, and broken-token-revocation comparisons; execution requires explicit operator approval, refuses redirects, and never creates evidence or promotes a finding. Credential values are never accepted by MCP: plans contain only storage type and header names, while `AuthContextMatrix` execution resolves memory-only or Keychain-backed handles outside the plan and excludes them from receipt hashes.
+
+Exploit-chain synthesis: `wampum_synthesize_chains` links scope-gated correlation paths with redacted `AuthContextMatrix`, `JWTInspector`, and `ProbeResponseAnalyzer` signals into multi-step exploit-chain proposals. Every step is `AuthorizedScope`-checked; chains are `autoExecute=false`, `requiresOperatorApproval=true`, `createsEvidence=false`, and `promotesFindings=false`. The same proposals render into `FindingReport` Markdown/HTML and strict OASIS `SARIF 2.1.0` under the `WAMPUM-EXPLOIT-CHAIN` rule. Credential values are never accepted, and all signal text is redacted before hashing or rendering.
 
 Probe review: `ProbeResponseAnalyzer` compares baseline and mutated `RequestReplayer` / `BolaSweep` responses offline. It reports status delta, normalized body-length ratio, material header diffs, canary reflection, and response-time anomaly, then assigns `confirmedSignal`, `ambiguous`, or `noise`. It never sends a request or writes a `ResearchEvidence.Ledger` entry.
 
@@ -72,7 +74,7 @@ Requires macOS 14+, Swift 5.9+, and local Ollama. External recon/proxy/VM binari
 ```sh
 scripts/build-app.sh
 codesign --verify --deep --strict build/Wampum.app
-.build/release/WampumVerify                        # core, MCP, correlation, attestation, gym & loopback suite
+.build/release/WampumVerify                        # core, MCP, correlation, attestation, swarm & loopback suite
 python3 -m unittest discover -s scripts            # 37-test sandbox-exec worker & independent oracle suite
 open build/Wampum.app
 ```

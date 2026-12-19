@@ -467,7 +467,7 @@ struct WorkbenchView: View {
             let count = model.session.researchCase?.ledger.facts.count ?? 0
             return count > 0 ? "\(count)" : nil
         case .swarm:
-            return model.gymResults.isEmpty ? nil : "\(model.gymResults.count)"
+            return model.swarmResults.isEmpty ? nil : "\(model.swarmResults.count)"
         default:
             return nil
         }

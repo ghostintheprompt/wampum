@@ -2,13 +2,14 @@ import XCTest
 @testable import WorkbenchCore
 
 final class WampumMCPToolCatalogTests: XCTestCase {
-    func testCatalogHasFourteenWellFormedTools() throws {
-        XCTAssertEqual(WampumMCPToolCatalog.tools.count, 14)
+    func testCatalogHasFifteenWellFormedTools() throws {
+        XCTAssertEqual(WampumMCPToolCatalog.tools.count, 15)
         let names = Set(WampumMCPToolCatalog.tools.map(\.name))
         XCTAssertTrue(names.contains("wampum_correlate_scans"))
         XCTAssertTrue(names.contains("wampum_plan_lead_probes"))
         XCTAssertTrue(names.contains("wampum_mutate_probe"))
         XCTAssertTrue(names.contains("wampum_plan_auth_matrix"))
+        XCTAssertTrue(names.contains("wampum_synthesize_chains"))
 
         for tool in WampumMCPToolCatalog.tools {
             let data = try JSONEncoder().encode(tool)
@@ -98,6 +99,36 @@ final class WampumMCPToolCatalogTests: XCTestCase {
         }
         XCTAssertFalse(properties.keys.contains("authorization"))
         XCTAssertFalse(properties.keys.contains("token"))
+    }
+
+    func testSynthesizeChainsSchemaIsPlanningOnlyAndScopeGated() throws {
+        let tool = try XCTUnwrap(WampumMCPToolCatalog.tools.first { $0.name == "wampum_synthesize_chains" })
+        XCTAssertTrue(tool.description?.contains("autoExecute=false") == true)
+        XCTAssertTrue(tool.description?.contains("requiresOperatorApproval=true") == true)
+        XCTAssertTrue(tool.description?.contains("createsEvidence=false") == true)
+        XCTAssertTrue(tool.description?.contains("promotesFindings=false") == true)
+        XCTAssertTrue(tool.description?.contains("credential values are never accepted") == true)
+        let data = try JSONEncoder().encode(tool)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let schema = try XCTUnwrap(object["inputSchema"] as? [String: Any])
+        XCTAssertEqual(schema["required"] as? [String], ["sources"])
+        let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
+        XCTAssertNotNil(properties["sources"])
+        XCTAssertEqual((properties["max_chains"] as? [String: Any])?["type"] as? String, "integer")
+        let signals = try XCTUnwrap(properties["signals"] as? [String: Any])
+        let items = try XCTUnwrap(signals["items"] as? [String: Any])
+        XCTAssertEqual(items["type"] as? String, "object")
+        XCTAssertEqual(items["required"] as? [String], ["source", "kind", "host", "target"])
+        let signalProperties = try XCTUnwrap(items["properties"] as? [String: Any])
+        for key in ["source", "kind", "host", "target", "title", "detail", "tier", "cwe", "evidence_ids"] {
+            XCTAssertNotNil(signalProperties[key], "wampum_synthesize_chains is missing signal property \(key)")
+        }
+        for key in ["token", "authorization", "cookie", "password"] {
+            XCTAssertNil(signalProperties[key], "wampum_synthesize_chains must not accept \(key)")
+        }
+        for scopeKey in ["allowed_domains", "allowed_cidrs", "allowed_ports", "excluded_paths", "valid_from", "valid_until"] {
+            XCTAssertNotNil(properties[scopeKey], "wampum_synthesize_chains is missing scope property \(scopeKey)")
+        }
     }
 
     func testCallToolResultEnvelopeMatchesMCPConvention() throws {
