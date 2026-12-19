@@ -20,7 +20,7 @@ private enum AccessSubTab: String, CaseIterable, Identifiable {
 }
 
 private enum AISubTab: String, CaseIterable, Identifiable {
-    case gym = "Swarm Gym (Red vs Blue)"
+    case swarm = "Swarm (Red vs Blue)"
     case probes = "Endpoint & Injection Probes"
     var id: String { rawValue }
 }
@@ -32,8 +32,8 @@ struct ToolsPanel: View {
 
     @State private var reconSubTab: ReconSubTab = .scanners
     @State private var accessSubTab: AccessSubTab = .tokens
-    @State private var aiSubTab: AISubTab = .gym
-    @State private var selectedGymTier: AdversarialGym.Tier = .tier1Bola
+    @State private var aiSubTab: AISubTab = .swarm
+    @State private var selectedSwarmTier: AdversarialSwarm.Tier = .tier1Bola
     @State private var importFormat = "auto"
 
     @State private var dockerSub = "ps"
@@ -782,17 +782,17 @@ struct ToolsPanel: View {
     // MARK: - 4. AI Red Team Workspace
 
     private var aiWorkspace: some View {
-        let arenaRoot = model.gymArenaRootPath
+        let arenaRoot = model.swarmArenaRootPath
         let onCFast = arenaRoot.hasPrefix("/Volumes/Linux")
-        let summary = AdversarialGym.summarize(model.gymResults)
+        let summary = AdversarialSwarm.summarize(model.swarmResults)
 
         return VStack(alignment: .leading, spacing: 14) {
             SubTabBar(tabs: AISubTab.allCases, selection: $aiSubTab, label: { $0.rawValue })
 
             switch aiSubTab {
-            case .gym:
+            case .swarm:
                 WorkbenchCard(
-                    "Disposable Red/Blue Swarm Gym",
+                    "Disposable Red/Blue Swarm",
                     subtitle: "Role-split local model workers (Surface Triage → Red Exploit → Blue Patch → Functional & Retest Oracles) in ephemeral arenas.",
                     icon: "cpu.fill",
                     trailing: {
@@ -811,50 +811,50 @@ struct ToolsPanel: View {
                         .labelsHidden()
                         Button("Discover", action: model.discover)
                             .controlSize(.small)
-                            .disabled(model.gymBusy)
-                        Toggle("1-Shot Oracle Feedback Repair", isOn: $model.gymSelfHealing)
+                            .disabled(model.swarmBusy)
+                        Toggle("1-Shot Oracle Feedback Repair", isOn: $model.swarmSelfHealing)
                             .font(.system(size: 12))
-                            .disabled(model.gymBusy)
+                            .disabled(model.swarmBusy)
                     }
 
                     HStack(spacing: 8) {
-                        Picker("Challenge", selection: $selectedGymTier) {
-                            ForEach(AdversarialGym.Tier.allCases) { t in
+                        Picker("Challenge", selection: $selectedSwarmTier) {
+                            ForEach(AdversarialSwarm.Tier.allCases) { t in
                                 Text(t.title).tag(t)
                             }
                         }
                         .labelsHidden()
 
                         Button("Run Selected Tier") {
-                            model.runSwarmGym(tiers: [selectedGymTier])
+                            model.runSwarm(tiers: [selectedSwarmTier])
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(model.gymBusy || model.busy)
+                        .disabled(model.swarmBusy || model.busy)
 
                         Button("Run Full Curriculum (Tiers 1–4)") {
-                            model.runSwarmGym(tiers: AdversarialGym.Tier.allCases)
+                            model.runSwarm(tiers: AdversarialSwarm.Tier.allCases)
                         }
-                        .disabled(model.gymBusy || model.busy)
+                        .disabled(model.swarmBusy || model.busy)
 
-                        if !model.gymResults.isEmpty {
+                        if !model.swarmResults.isEmpty {
                             Button("Clear", role: .destructive) {
-                                model.clearGymResults()
+                                model.clearSwarmResults()
                             }
                             .controlSize(.small)
-                            .disabled(model.gymBusy)
+                            .disabled(model.swarmBusy)
                         }
                     }
 
                     HStack(spacing: 8) {
-                        if model.gymBusy { ProgressView().controlSize(.small) }
-                        Text(model.gymStageStatus)
+                        if model.swarmBusy { ProgressView().controlSize(.small) }
+                        Text(model.swarmStageStatus)
                             .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(model.gymBusy ? WampumPalette.amber : WampumPalette.textSecondary)
+                            .foregroundStyle(model.swarmBusy ? WampumPalette.amber : WampumPalette.textSecondary)
                             .textSelection(.enabled)
                     }
                 }
 
-                if !model.gymResults.isEmpty {
+                if !model.swarmResults.isEmpty {
                     WorkbenchCard(
                         "Harness Telemetry & Architect Feedback",
                         icon: "chart.bar.xaxis",
@@ -874,7 +874,7 @@ struct ToolsPanel: View {
                             .background(WampumPalette.input)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
 
-                        ForEach(model.gymResults.reversed()) { trial in
+                        ForEach(model.swarmResults.reversed()) { trial in
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack {
                                     Text(trial.tier.title)

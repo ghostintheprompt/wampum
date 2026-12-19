@@ -163,6 +163,52 @@ extension FindingReportTests {
         XCTAssertFalse(report.html.contains("<script>alert(1)</script>"))
     }
 
+    func testExploitChainsRenderInMarkdownHTMLAndSARIF() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root.path) }
+        let (ledger, hash) = try populatedLedger(root: root)
+        let chain = ExploitChainSynthesizer.Chain(
+            id: "chain:test",
+            kind: .objectAccess,
+            title: "Confirmed cross-tenant object-access chain",
+            host: "api.client.test",
+            priority: .critical,
+            score: 99,
+            rationale: "A low-severity exposure and a confirmed BOLA signal share the same parameterized endpoint.",
+            cwe: "CWE-639",
+            steps: [
+                .init(id: "step:service", kind: .service, target: "api.client.test:8443", rationale: "Non-standard HTTPS service."),
+                .init(id: "step:endpoint", kind: .endpoint, target: "https://api.client.test:8443/api/v2/orders/{redacted}", rationale: "Parameterized order endpoint."),
+                .init(id: "step:auth", kind: .authDifferential, target: "https://api.client.test:8443/api/v2/orders/{id}", rationale: "Peer tenant received the owner's object.", signalIDs: ["auth:1"])
+            ],
+            signalIDs: ["auth:1"],
+            receiptSHA256: String(repeating: "a", count: 64)
+        )
+        let report = try FindingReport.generate(
+            ledger: ledger,
+            caseID: contract().id,
+            contractHash: hash,
+            chains: [chain]
+        )
+        XCTAssertEqual(report.chains.count, 1)
+        XCTAssertTrue(report.markdown.contains("Exploit chain proposals (LEADS)"))
+        XCTAssertTrue(report.markdown.contains("Confirmed cross-tenant object-access chain"))
+        XCTAssertTrue(report.markdown.contains("scope checked: true"))
+        XCTAssertTrue(report.html.contains("Exploit chain proposals (LEADS)"))
+        XCTAssertTrue(report.html.contains("Confirmed cross-tenant object-access chain"))
+
+        let sarifData = try SARIFExporter.generate(report: report, contractHash: hash, ledger: ledger)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: sarifData) as? [String: Any])
+        let run = try XCTUnwrap((object["runs"] as? [[String: Any]])?.first)
+        let results = try XCTUnwrap(run["results"] as? [[String: Any]])
+        let chainResult = try XCTUnwrap(results.first { $0["ruleId"] as? String == "WAMPUM-EXPLOIT-CHAIN" })
+        XCTAssertEqual((chainResult["properties"] as? [String: Any])?["kind"] as? String, "objectAccess")
+        let properties = try XCTUnwrap(run["properties"] as? [String: Any])
+        XCTAssertEqual((properties["exploitChainsCount"] as? NSNumber)?.intValue, 1)
+        XCTAssertEqual((properties["exploitChains"] as? [[String: Any]])?.first?["id"] as? String, "chain:test")
+    }
+
     func testInvalidReproductionFailsClosed() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

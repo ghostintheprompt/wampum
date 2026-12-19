@@ -36,6 +36,37 @@ func scanSources(from args: [String: Any]) throws -> [ScanSource] {
     }
 }
 
+func synthesizerSignals(from args: [String: Any]) throws -> [ExploitChainSynthesizer.Signal] {
+    guard let raw = args["signals"] as? [[String: Any]] else { return [] }
+    return try raw.map { item in
+        guard let sourceRaw = item["source"] as? String,
+              let source = ExploitChainSynthesizer.SignalSource(rawValue: sourceRaw) else {
+            throw WorkbenchError.invalid("Each signal needs a source of correlation, authMatrix, jwtInspector, or probeAnalyzer.")
+        }
+        guard let kindRaw = item["kind"] as? String,
+              let kind = ExploitChainSynthesizer.SignalKind(rawValue: kindRaw) else {
+            throw WorkbenchError.invalid("Each signal needs a valid redacted signal kind.")
+        }
+        guard let host = item["host"] as? String, !host.isEmpty,
+              let target = item["target"] as? String, !target.isEmpty else {
+            throw WorkbenchError.invalid("Each signal needs a host and target.")
+        }
+        let tier = (item["tier"] as? String).flatMap { ProbeResponseAnalyzer.ConfidenceTier(rawValue: $0) }
+        return ExploitChainSynthesizer.Signal(
+            id: "",
+            source: source,
+            kind: kind,
+            host: host,
+            target: target,
+            title: (item["title"] as? String) ?? "\(kind.rawValue) signal",
+            detail: (item["detail"] as? String) ?? "",
+            tier: tier,
+            cwe: item["cwe"] as? String,
+            evidenceIDs: (item["evidence_ids"] as? [String]) ?? []
+        )
+    }
+}
+
 func jsonObject<T: Encodable>(_ value: T) throws -> Any {
     let data = try JSONEncoder().encode(value)
     return try JSONSerialization.jsonObject(with: data)
@@ -312,6 +343,25 @@ while let line = readLine() {
                     "ok": true,
                     "source_count": sources.count,
                     "plan": try jsonObject(plan)
+                ]
+
+            case "wampum_synthesize_chains":
+                let scope = makeScope(from: args)
+                try scope.validate()
+                let sources = try scanSources(from: args)
+                let corpus = try ScanIngest.corpus(from: sources, scope: scope)
+                let correlation = AttackPathCorrelation.correlate(corpus)
+                let synthesis = try ExploitChainSynthesizer.synthesize(
+                    graph: correlation.graph,
+                    paths: correlation.paths,
+                    signals: synthesizerSignals(from: args),
+                    scope: scope,
+                    maxChains: (args["max_chains"] as? Int) ?? 20
+                )
+                resultPayload = [
+                    "ok": true,
+                    "source_count": sources.count,
+                    "synthesis": try jsonObject(synthesis)
                 ]
 
             default:

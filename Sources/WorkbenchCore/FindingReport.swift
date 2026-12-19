@@ -114,6 +114,7 @@ public enum FindingReport {
         public let generated: Date
         public let findings: [Entry]
         public let excluded: [Excluded]
+        public let chains: [ExploitChainSynthesizer.Chain]
         public let markdown: String
         public let html: String
     }
@@ -145,6 +146,7 @@ public enum FindingReport {
         program: String? = nil,
         annotations: [String: FindingAnnotation] = [:],
         reproductions: [String: [Reproduction]] = [:],
+        chains: [ExploitChainSynthesizer.Chain] = [],
         now: Date = Date()
     ) throws -> Report {
         let evidenceIndex = Dictionary(ledger.evidence.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -210,13 +212,14 @@ public enum FindingReport {
             }
         }
 
-        let markdown = renderMarkdown(caseID: caseID, program: program, now: now, findings: findings, excluded: excluded)
-        let html = renderHTML(caseID: caseID, program: program, now: now, findings: findings, excluded: excluded)
-        return Report(caseID: caseID, program: program, generated: now, findings: findings, excluded: excluded, markdown: markdown, html: html)
+        let markdown = renderMarkdown(caseID: caseID, program: program, now: now, findings: findings, excluded: excluded, chains: chains)
+        let html = renderHTML(caseID: caseID, program: program, now: now, findings: findings, excluded: excluded, chains: chains)
+        return Report(caseID: caseID, program: program, generated: now, findings: findings, excluded: excluded, chains: chains, markdown: markdown, html: html)
     }
 
     private static func renderMarkdown(caseID: String, program: String?, now: Date,
-                                       findings: [Entry], excluded: [Excluded]) -> String {
+                                       findings: [Entry], excluded: [Excluded],
+                                       chains: [ExploitChainSynthesizer.Chain]) -> String {
         let iso = ISO8601DateFormatter()
         var out = "# Security findings — \(caseID)\n\n"
         if let program, !program.isEmpty { out += "Program: \(program)\n\n" }
@@ -265,6 +268,23 @@ public enum FindingReport {
                     out += "```\n\n"
                 }
                 out += "### Impact\n\n_operator to state._\n\n---\n\n"
+            }
+        }
+
+        if !chains.isEmpty {
+            out += "## Exploit chain proposals (LEADS)\n\n"
+            out += "These multi-step proposals link already-observed signals. They are not executed, do not create evidence, and do not promote findings. Every step was checked against AuthorizedScope at synthesis time.\n\n"
+            for (i, chain) in chains.enumerated() {
+                out += "### \(i + 1). \(chain.title)\n\n"
+                out += "- Chain ID: `\(chain.id)` · kind: \(chain.kind.rawValue) · priority: \(chain.priority.rawValue) (score \(chain.score))\n"
+                if let cwe = chain.cwe { out += "- Weakness: \(cwe)\n" }
+                out += "- Assurance: autoExecute=false · requiresOperatorApproval=true · createsEvidence=false · promotesFindings=false\n"
+                out += "- Receipt: `\(chain.receiptSHA256)`\n\n"
+                out += "\(chain.rationale)\n\n"
+                for (stepIndex, step) in chain.steps.enumerated() {
+                    out += "\(stepIndex + 1). `\(step.kind.rawValue)` — `\(step.target)` — \(step.rationale) (scope checked: \(step.scopeChecked))\n"
+                }
+                out += "\n"
             }
         }
 
@@ -403,7 +423,8 @@ public enum FindingReport {
     }
 
     private static func renderHTML(caseID: String, program: String?, now: Date,
-                                   findings: [Entry], excluded: [Excluded]) -> String {
+                                   findings: [Entry], excluded: [Excluded],
+                                   chains: [ExploitChainSynthesizer.Chain]) -> String {
         let iso = ISO8601DateFormatter()
         var out = """
         <!doctype html>
@@ -457,6 +478,24 @@ public enum FindingReport {
                 }
                 out += "<h3>Impact</h3><p><em>operator to state.</em></p>\n<hr>\n"
             }
+        }
+
+        if !chains.isEmpty {
+            out += "<section class=\"chains\"><h2>Exploit chain proposals (LEADS)</h2>\n"
+            out += "<p>These multi-step proposals link already-observed signals. They are not executed, do not create evidence, and do not promote findings. Every step was checked against AuthorizedScope at synthesis time.</p>\n"
+            for (i, chain) in chains.enumerated() {
+                out += "<h3>\(i + 1). \(escapeHTML(chain.title))</h3>\n"
+                out += "<p class=\"meta\">Chain ID: <code>\(escapeHTML(chain.id))</code> · kind: \(escapeHTML(chain.kind.rawValue)) · priority: \(escapeHTML(chain.priority.rawValue)) (score \(chain.score))</p>\n"
+                if let cwe = chain.cwe { out += "<p><strong>Weakness:</strong> \(escapeHTML(cwe))</p>\n" }
+                out += "<p><strong>Assurance:</strong> autoExecute=false · requiresOperatorApproval=true · createsEvidence=false · promotesFindings=false</p>\n"
+                out += "<p><strong>Receipt:</strong> <code>\(escapeHTML(chain.receiptSHA256))</code></p>\n"
+                out += "<p>\(escapeHTML(chain.rationale))</p>\n<ol>\n"
+                for step in chain.steps {
+                    out += "<li><code>\(escapeHTML(step.kind.rawValue))</code> — <code>\(escapeHTML(step.target))</code> — \(escapeHTML(step.rationale)) (scope checked: \(step.scopeChecked))</li>\n"
+                }
+                out += "</ol>\n"
+            }
+            out += "</section>\n"
         }
 
         if !excluded.isEmpty {
