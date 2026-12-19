@@ -2,13 +2,15 @@ import XCTest
 @testable import WorkbenchCore
 
 final class WampumMCPToolCatalogTests: XCTestCase {
-    func testCatalogHasFifteenWellFormedTools() throws {
-        XCTAssertEqual(WampumMCPToolCatalog.tools.count, 15)
+    func testCatalogHasSeventeenWellFormedTools() throws {
+        XCTAssertEqual(WampumMCPToolCatalog.tools.count, 17)
         let names = Set(WampumMCPToolCatalog.tools.map(\.name))
         XCTAssertTrue(names.contains("wampum_correlate_scans"))
         XCTAssertTrue(names.contains("wampum_plan_lead_probes"))
         XCTAssertTrue(names.contains("wampum_mutate_probe"))
         XCTAssertTrue(names.contains("wampum_plan_auth_matrix"))
+        XCTAssertTrue(names.contains("wampum_audit_graphql"))
+        XCTAssertTrue(names.contains("wampum_correlate_oob"))
         XCTAssertTrue(names.contains("wampum_synthesize_chains"))
 
         for tool in WampumMCPToolCatalog.tools {
@@ -128,6 +130,50 @@ final class WampumMCPToolCatalogTests: XCTestCase {
         }
         for scopeKey in ["allowed_domains", "allowed_cidrs", "allowed_ports", "excluded_paths", "valid_from", "valid_until"] {
             XCTAssertNotNil(properties[scopeKey], "wampum_synthesize_chains is missing scope property \(scopeKey)")
+        }
+    }
+
+
+    func testGraphQLAuditSchemaIsPlanningOnlyAndScopeGated() throws {
+        let tool = try XCTUnwrap(WampumMCPToolCatalog.tools.first { $0.name == "wampum_audit_graphql" })
+        XCTAssertTrue(tool.description?.contains("autoExecute=false") == true)
+        XCTAssertTrue(tool.description?.contains("requiresOperatorApproval=true") == true)
+        XCTAssertTrue(tool.description?.contains("createsEvidence=false") == true)
+        XCTAssertTrue(tool.description?.contains("promotesFindings=false") == true)
+        XCTAssertTrue(tool.description?.contains("credential values are never accepted") == true)
+        let data = try JSONEncoder().encode(tool)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let schema = try XCTUnwrap(object["inputSchema"] as? [String: Any])
+        XCTAssertEqual(schema["required"] as? [String], ["endpoint"])
+        let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
+        for key in ["endpoint", "introspection", "traffic", "production", "object_ids", "max_operations"] {
+            XCTAssertNotNil(properties[key], "wampum_audit_graphql is missing \(key)")
+        }
+        for scopeKey in ["allowed_domains", "allowed_cidrs", "allowed_ports", "excluded_paths", "valid_from", "valid_until"] {
+            XCTAssertNotNil(properties[scopeKey], "wampum_audit_graphql is missing scope property \(scopeKey)")
+        }
+        XCTAssertFalse(properties.keys.contains("authorization"))
+        XCTAssertFalse(properties.keys.contains("token"))
+    }
+
+    func testOOBCorrelationSchemaStripsPayloadsAndRequiresCanaries() throws {
+        let tool = try XCTUnwrap(WampumMCPToolCatalog.tools.first { $0.name == "wampum_correlate_oob" })
+        XCTAssertTrue(tool.description?.contains("payloads are stripped") == true)
+        XCTAssertTrue(tool.description?.contains("autoExecute=false") == true)
+        let data = try JSONEncoder().encode(tool)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let schema = try XCTUnwrap(object["inputSchema"] as? [String: Any])
+        XCTAssertEqual(schema["required"] as? [String], ["interactions", "probes"])
+        let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
+        let probes = try XCTUnwrap(properties["probes"] as? [String: Any])
+        let items = try XCTUnwrap(probes["items"] as? [String: Any])
+        XCTAssertEqual(items["required"] as? [String], ["probe_id", "source", "kind", "canary_id", "host", "target"])
+        let itemProperties = try XCTUnwrap(items["properties"] as? [String: Any])
+        for key in ["probe_id", "source", "kind", "canary_id", "host", "target", "method", "cwe", "evidence_ids"] {
+            XCTAssertNotNil(itemProperties[key], "wampum_correlate_oob is missing probe property \(key)")
+        }
+        for scopeKey in ["allowed_domains", "allowed_cidrs", "allowed_ports", "excluded_paths", "valid_from", "valid_until"] {
+            XCTAssertNotNil(properties[scopeKey], "wampum_correlate_oob is missing scope property \(scopeKey)")
         }
     }
 

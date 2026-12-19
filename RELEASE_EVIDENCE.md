@@ -6,10 +6,10 @@ Reference verification for the current `main` branch. The authoritative release 
 
 | Scope | Result |
 |---|---|
-| `WampumVerify` unified verification | **WAMPUM UNIFIED VERIFICATION: 197 passed, 0 failed** |
+| `WampumVerify` unified verification | **WAMPUM UNIFIED VERIFICATION: 212 passed, 0 failed** |
 | Python sandbox-exec worker / independent oracle | **37-test suite, 0 failures** (`python3 -m unittest discover -s scripts`; 16 macOS-only `sandbox-exec` checks skip on Linux and execute on the macOS reference machine) |
 | Swift binary targets | **7 executables**: `Wampum`, `WampumController`, `WampumIntegrity`, `WampumDocument`, `WampumQuality`, `WampumMCP`, `WampumVerify` |
-| Native MCP catalog | **15 tools**, `wampum_scope_check` through `wampum_synthesize_chains` |
+| Native MCP catalog | **17 tools**, `wampum_scope_check` through `wampum_synthesize_chains` |
 | Native SwiftUI release surface | Access → **Auth Context Matrix**; Findings → **Exploit Chain Synthesizer** with per-chain Include in Report toggles |
 | Source hygiene | `git diff --check` clean; no legacy harness identifiers |
 
@@ -22,6 +22,8 @@ Reference verification for the current `main` branch. The authoritative release 
 | `LeadProbePlanner` | Scope-checked, redirect-refusing `RequestReplayer` and `BolaSweep` templates from high-priority correlation LEADS; planning only. |
 | `ProbeResponseAnalyzer` | Offline baseline-vs-mutated response classification into `confirmedSignal`, `ambiguous`, or `noise`; no evidence writes. |
 | `PayloadMutator` | Deterministic URL/Unicode/header/JSON/path mutation planning with `AuthorizedScope` re-checks and redacted values. |
+| `GraphQLAuditor` | Offline introspection/query-traffic parsing; sensitive-field, deep-nesting, alias-batching, and authorization-gap review findings; five-persona POST probe plans with zero credential values. |
+| `OOBSignalCorrelator` | Bounded, payload-stripped Interactsh DNS/HTTP/SMTP ingestion; canary-to-probe correlation; confirmedSignal promotion; OOB chain/SARIF feed. |
 | `AuthContextMatrix` | Five-persona BOLA/IDOR, BFLA, and broken-revocation planning; memory-only/Keychain credential handles; operator-approved execution. |
 | `ExploitChainSynthesizer` | Review-only multi-step chains from correlation paths plus redacted auth/JWT/probe signals; every step scope-checked. |
 | `FindingReport` / `SARIFExporter` | Operator-included chain rendering, CWE/OWASP/CVSS mapping, `WAMPUM-EXPLOIT-CHAIN` SARIF rule, and signed bundle propagation. |

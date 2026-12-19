@@ -214,6 +214,7 @@ struct ToolsPanel: View {
         if signalID.hasPrefix("auth:") { return "AuthContextMatrix" }
         if signalID.hasPrefix("jwt:") { return "JWTInspector" }
         if signalID.hasPrefix("probe:") { return "ProbeResponseAnalyzer" }
+        if signalID.hasPrefix("oob:") { return "OOBSignalCorrelator" }
         return "Correlation"
     }
 
@@ -221,6 +222,7 @@ struct ToolsPanel: View {
         switch source {
         case "AuthContextMatrix": return .danger
         case "ProbeResponseAnalyzer": return .warn
+        case "OOBSignalCorrelator": return .danger
         case "JWTInspector": return .info
         default: return .neutral
         }

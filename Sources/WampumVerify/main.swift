@@ -736,7 +736,7 @@ do {
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         let outStr = String(decoding: outData, as: UTF8.self)
-        t.check(proc.terminationStatus == 0 && outStr.contains("\"WampumMCP\"") && outStr.contains("\"wampum_artex_plan\"") && outStr.contains("\"wampum_correlate_scans\"") && outStr.contains("\"wampum_plan_lead_probes\"") && outStr.contains("\"HDR-CORS\"") && outStr.contains("\"blocked\":true") && outStr.contains("\"allowed\":false") && outStr.contains("6.5") && outStr.contains("\"chainedExposure\"") && outStr.contains("\"redirect_policy\":\"refuse\"") && outStr.contains("\"auto_execute\":false"), "WampumMCP stdio server executes all 12 pro tool surfaces")
+        t.check(proc.terminationStatus == 0 && outStr.contains("\"WampumMCP\"") && outStr.contains("\"wampum_artex_plan\"") && outStr.contains("\"wampum_correlate_scans\"") && outStr.contains("\"wampum_plan_lead_probes\"") && outStr.contains("\"wampum_audit_graphql\"") && outStr.contains("\"wampum_correlate_oob\"") && outStr.contains("\"HDR-CORS\"") && outStr.contains("\"blocked\":true") && outStr.contains("\"allowed\":false") && outStr.contains("6.5") && outStr.contains("\"chainedExposure\"") && outStr.contains("\"redirect_policy\":\"refuse\"") && outStr.contains("\"auto_execute\":false"), "WampumMCP stdio server executes exercised pro tool surfaces and lists GraphQL/OOB tools")
         t.check(outStr.contains("\"inputSchema\"") && outStr.contains("\"content\"") && outStr.contains("\"structuredContent\"") && outStr.contains("\"isError\""), "WampumMCP emits MCP 2025-03-26 inputSchema and CallToolResult content envelope")
     } else {
         t.check(false, "WampumMCP binary missing at .build/debug/WampumMCP")
@@ -1561,6 +1561,129 @@ do {
             "ClosedLoopVerifier passes unit tests in ephemeral copy, destroys staging arena, and leaves live repo untouched")
 } catch {
     t.check(false, "Section 13 threw: \(error)")
+}
+
+
+// 14. GraphQL auditing and OOB callback correlation
+do {
+    let graphQLScope = AuthorizedScope(["api.client.test"], allowedPorts: [443])
+    let introspection = Data(#"""
+    {"data":{"__schema":{"queryType":{"name":"Query"},"mutationType":{"name":"Mutation"},"types":[
+      {"kind":"OBJECT","name":"Query","fields":[{"name":"user","args":[{"name":"id","type":{"kind":"SCALAR","name":"ID"}}],"type":{"kind":"OBJECT","name":"User"}}]},
+      {"kind":"OBJECT","name":"Mutation","fields":[{"name":"updateUser","args":[{"name":"id","type":{"kind":"SCALAR","name":"ID"}}],"type":{"kind":"OBJECT","name":"User"}}]},
+      {"kind":"OBJECT","name":"User","fields":[
+        {"name":"passwordHash","type":{"kind":"SCALAR","name":"String"}},
+        {"name":"role","type":{"kind":"SCALAR","name":"String"}},
+        {"name":"isAdmin","type":{"kind":"SCALAR","name":"Boolean"}}
+      ]}
+    ]}}}
+    """#.utf8)
+    let graphQL = try GraphQLAuditor.audit(
+        endpoint: GraphQLAuditor.Endpoint(url: "https://api.client.test/graphql", production: true),
+        introspection: introspection,
+        traffic: Data(#"{"query":"query Deep { a: user(id: \"1\") { passwordHash role isAdmin } }"}"#.utf8),
+        scope: graphQLScope,
+        objectIDs: ["1", "2"]
+    )
+    t.check(graphQL.report.introspectionExposed && graphQL.report.findings.contains { $0.kind == .exposedIntrospection }, "GraphQLAuditor detects production introspection exposure")
+    t.check(graphQL.report.sensitiveFields.contains { $0.fieldName == "passwordHash" } && graphQL.report.findings.contains { $0.kind == .fieldAuthorizationGap }, "GraphQLAuditor extracts sensitive fields and authorization-gap review candidates")
+    t.check(graphQL.requestPlan.probes.count >= 10 && Set(graphQL.requestPlan.probes.map(\.role)) == Set(AuthContextMatrix.Role.allCases), "GraphQLAuditor emits five-persona review probes")
+    t.check(!graphQL.requestPlan.autoExecute && graphQL.requestPlan.requiresOperatorApproval && !graphQL.requestPlan.createsEvidence && !graphQL.requestPlan.promotesFindings && graphQL.requestPlan.redirectPolicy == "refuse", "GraphQLAuditor request plans are review-only and redirect-refusing")
+    t.check(!graphQL.authMatrixPlan.autoExecute && graphQL.authMatrixPlan.requiresOperatorApproval && !graphQL.authMatrixPlan.createsEvidence && !graphQL.authMatrixPlan.promotesFindings && graphQL.authMatrixPlan.cells.contains { $0.method == "POST" }, "GraphQLAuditor builds AuthContextMatrix POST plans across five personas")
+    let graphQLJSON = (try? JSONEncoder().encode(graphQL)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    t.check(!graphQLJSON.contains("Bearer ") && !graphQLJSON.contains("TOPSECRET"), "GraphQLAuditor plans contain zero credential values")
+    t.checkThrows(
+        try GraphQLAuditor.audit(
+            endpoint: GraphQLAuditor.Endpoint(url: "https://other.test/graphql"),
+            introspection: introspection,
+            traffic: nil,
+            scope: graphQLScope
+        ),
+        "GraphQLAuditor fails closed outside AuthorizedScope"
+    )
+
+    let oobWindow = DateInterval(
+        start: ISO8601DateFormatter().date(from: "2026-12-18T00:00:00Z")!,
+        end: ISO8601DateFormatter().date(from: "2026-12-18T23:59:59Z")!
+    )
+    let oobProbe = try OOBSignalCorrelator.ProbeReference(
+        probeID: "lead-ssrf-1",
+        source: .leadProbe,
+        kind: .blindSSRF,
+        canaryID: "wampum-canary-001",
+        host: "api.client.test",
+        target: "https://api.client.test/fetch?url=https://oob.client.test/{id}"
+    )
+    let oobLog = Data(#"""
+    {"protocol":"dns","unique-id":"wampum-canary-001","remote-address":"203.0.113.9","timestamp":"2026-12-18T12:00:00Z","raw-request":"GET /?token=SECRET HTTP/1.1","raw-response":"SECRET"}
+    """#.utf8)
+    let oob = try OOBSignalCorrelator.correlate(
+        interactionData: oobLog,
+        probes: [oobProbe],
+        scope: graphQLScope,
+        window: oobWindow,
+        now: oobWindow.start.addingTimeInterval(3_600)
+    )
+    t.check(oob.matches.count == 1 && oob.matches.first?.verdict.tier == .confirmedSignal, "OOBSignalCorrelator promotes a matching canary to confirmedSignal")
+    t.check(!oob.payloadsRetained && !oob.autoExecute && oob.requiresOperatorApproval && !oob.createsEvidence && !oob.promotesFindings, "OOBSignalCorrelator is payload-stripped and review-only")
+    let oobJSON = (try? JSONEncoder().encode(oob)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    t.check(!oobJSON.contains("SECRET") && oob.chainSignals().first?.source == .oobCorrelator && oob.chainSignals().first?.cwe == "CWE-918", "OOBSignalCorrelator emits a redacted CWE-918 chain signal")
+
+    let endpoint = ScanEndpoint(host: "api.client.test", scheme: "https", port: 443, pathShape: "/fetch", methods: ["GET"], statusCodes: [200], sources: [.httpx])
+    let parameter = ScanParameter(host: "api.client.test", scheme: "https", port: 443, pathShape: "/fetch", name: "url", location: .query, sources: [.httpx])
+    let oobCorpus = ScanCorpus(assets: [ScanAsset(host: "api.client.test", sources: [.httpx])], services: [], endpoints: [endpoint], parameters: [parameter], findings: [])
+    let oobGraph = AttackPathCorrelation.CorrelationGraph.build(from: oobCorpus)
+    let oobPath = AttackPathCorrelation.Path(
+        id: "path-oob-1",
+        ruleID: AttackPathCorrelation.Rule.parameterizedLiveSurface.rawValue,
+        title: "Parameterized OOB surface",
+        rationale: "LEAD",
+        host: "api.client.test",
+        score: 80,
+        priority: .high,
+        steps: [
+            .init(nodeID: AttackPathCorrelation.CorrelationGraph.hostID("api.client.test"), kind: .host, label: "api.client.test"),
+            .init(nodeID: AttackPathCorrelation.CorrelationGraph.endpointID(endpoint), kind: .endpoint, label: endpoint.display),
+            .init(nodeID: AttackPathCorrelation.CorrelationGraph.parameterID(endpoint: endpoint, name: "url"), kind: .parameter, label: "url")
+        ],
+        edges: [],
+        sources: [.httpx]
+    )
+    let oobChain = try ExploitChainSynthesizer.synthesize(
+        graph: oobGraph,
+        paths: [oobPath],
+        signals: oob.chainSignals(),
+        scope: graphQLScope
+    )
+    t.check(oobChain.chains.contains { $0.steps.contains { $0.kind == .oobConfirmation } && $0.cwe == "CWE-918" }, "OOBSignalCorrelator feeds confirmed OOB callbacks into ExploitChainSynthesizer")
+    let emptyLedger = ResearchEvidence.Ledger(caseID: "oob-case", contractHash: String(repeating: "a", count: 64))
+    let chainReport = try FindingReport.generate(
+        ledger: emptyLedger,
+        caseID: "oob-case",
+        contractHash: String(repeating: "a", count: 64),
+        chains: oobChain.chains
+    )
+    let sarif = try SARIFExporter.generate(
+        report: chainReport,
+        contractHash: String(repeating: "a", count: 64),
+        ledger: emptyLedger
+    )
+    let sarifText = String(decoding: sarif, as: UTF8.self)
+    t.check(sarifText.contains("WAMPUM-EXPLOIT-CHAIN") && sarifText.contains("oobConfirmation") && sarifText.contains("CWE-918"), "OOB chains emit WAMPUM-EXPLOIT-CHAIN SARIF 2.1.0 entries")
+    t.checkThrows(
+        try OOBSignalCorrelator.correlate(
+            interactionData: oobLog,
+            probes: [try OOBSignalCorrelator.ProbeReference(probeID: "x", source: .leadProbe, kind: .blindSSRF, canaryID: "wampum-canary-002", host: "other.test", target: "https://other.test/fetch")],
+            scope: graphQLScope,
+            window: oobWindow
+        ),
+        "OOBSignalCorrelator fails closed outside AuthorizedScope"
+    )
+
+    t.check(WampumMCPToolCatalog.tools.count == 17, "WampumMCP catalog exposes 17 tools")
+    t.check(WampumMCPToolCatalog.tools.contains { $0.name == "wampum_audit_graphql" } && WampumMCPToolCatalog.tools.contains { $0.name == "wampum_correlate_oob" }, "WampumMCP exposes GraphQL and OOB correlation tools")
+} catch {
+    t.check(false, "Section 14 threw: \(error)")
 }
 
 print("WAMPUM UNIFIED VERIFICATION: \(t.passed) passed, \(t.failed) failed.")

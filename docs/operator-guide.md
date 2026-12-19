@@ -6,10 +6,10 @@ Current main: December 18, 2026. This guide mirrors `Sources/WampumMCP/main.swif
 
 | Check | Current result |
 |---|---|
-| `WampumVerify` | **WAMPUM UNIFIED VERIFICATION: 197 passed, 0 failed** |
+| `WampumVerify` | **WAMPUM UNIFIED VERIFICATION: 212 passed, 0 failed** |
 | Python sandbox-exec / independent oracle | **37-test suite, 0 failures** (16 macOS-only skips on Linux) |
 | Swift binary targets | **7**: `Wampum`, `WampumController`, `WampumIntegrity`, `WampumDocument`, `WampumQuality`, `WampumMCP`, `WampumVerify` |
-| Native MCP catalog | **15 tools** |
+| Native MCP catalog | **17 tools** |
 
 ```sh
 scripts/build-app.sh
@@ -76,7 +76,7 @@ All plans are frozen `argv` vectors for explicit operator approval. Extra argume
 
 The catalog in `WampumMCPToolCatalog.swift` is the single source of truth; `tools/list` and the verifier read the same definitions.
 
-## MCP tools (15)
+## MCP tools (17)
 
 Every tool with an RoE surface accepts the common scope object. Required keys are marked.
 
@@ -95,8 +95,10 @@ Every tool with an RoE surface accepts the common scope object. Required keys ar
 | `wampum_correlate_scans` | `sources` | scope | Normalize saved Nuclei/Nmap/ffuf/Katana/HTTPX output and return graph-chaining LEADS. |
 | `wampum_plan_lead_probes` | `sources` | `max_leads`, scope | Convert high-priority LEADS into non-redirecting `RequestReplayer`/`BolaSweep` templates. |
 | `wampum_mutate_probe` | `url_template` | `method`, `header_names`, `json_body`, `max_mutations`, scope | Generate deterministic URL/Unicode/header/JSON/path mutations without accepting header values. |
-| `wampum_plan_auth_matrix` | `sources` | `object_ids`, `max_cells`, scope | Plan the five-persona authorization differential matrix. |
-| `wampum_synthesize_chains` | `sources` | `signals`, `max_chains`, scope | Synthesize review-only multi-step chains from correlation paths and redacted auth/JWT/probe signals. |
+| `wampum_plan_auth_matrix` | `sources` | `object_ids`, `max_cells`, scope | Plan the five-persona authorization differential matrix, including review-only POST bodies. |
+| `wampum_audit_graphql` | `endpoint` | `introspection`, `traffic`, `production`, `object_ids`, `max_operations`, scope | Audit introspection/query traffic and emit sensitive-field, depth/alias, and authorization-gap review candidates plus five-persona probe plans. |
+| `wampum_correlate_oob` | `interactions`, `probes` | `window_start`, `window_end`, scope | Correlate payload-stripped Interactsh callbacks to registered canaries and emit confirmedSignal chain inputs. |
+| `wampum_synthesize_chains` | `sources` | `signals`, `max_chains`, scope | Synthesize review-only multi-step chains from correlation paths and redacted auth/JWT/probe/OOB signals. |
 
 ## Common scope object
 
@@ -110,6 +112,38 @@ Scope-accepting tools merge these keys into their input schema:
 | `excluded_paths` | array of string | Path prefixes excluded by RoE. |
 | `valid_from` | string | Optional ISO-8601 start timestamp. |
 | `valid_until` | string | Optional ISO-8601 expiration timestamp. |
+
+### GraphQL -> sensitive-field and authorization probes
+
+1. Capture introspection JSON or raw query/mutation traffic from an authorized GraphQL endpoint.
+2. Call `wampum_audit_graphql` with `endpoint`, `production`, and the saved `introspection`/`traffic`.
+3. Review `report.findings` for production introspection, sensitive fields, deep nesting, alias batching, subscriptions, and field-authorization candidates.
+4. Review `requestPlan.probes` for the five personas and `authMatrixPlan` for POST-body BOLA/BFLA cells. Every plan refuses redirects and requires operator approval.
+
+```text
+Introspection JSON / query traffic
+  -> GraphQLAuditor
+  -> sensitive fields + depth/alias findings
+  -> RequestReplayer POST probes (5 personas)
+  -> AuthContextMatrix POST cells (body hashes only in receipts)
+  -> operator review
+```
+
+### OOB -> confirmed blind-injection signal
+
+1. Register each `LeadProbePlanner` or `PayloadMutator` probe with a unique canary ID.
+2. Export bounded `interactsh-client -json` JSONL. Raw DNS/HTTP/SMTP payloads are stripped on import.
+3. Call `wampum_correlate_oob` with `interactions`, `probes`, and the engagement window.
+4. Matching callbacks become `ProbeResponseAnalyzer.confirmedSignal` LEADS; `chain_signals` can be passed to `wampum_synthesize_chains`.
+
+```text
+LeadProbePlanner / PayloadMutator canary
+  -> payload-stripped Interactsh DNS/HTTP/SMTP callback
+  -> OOBSignalCorrelator
+  -> ProbeResponseAnalyzer.confirmedSignal
+  -> ExploitChainSynthesizer
+  -> WAMPUM-EXPLOIT-CHAIN SARIF
+```
 
 ## Scan source schema
 
@@ -147,14 +181,54 @@ Each signal is redacted before hashing or rendering:
 }
 ```
 
-- `source`: `correlation`, `authMatrix`, `jwtInspector`, or `probeAnalyzer`.
-- `kind`: `correlationLead`, `horizontalBOLA`, `verticalBFLA`, `brokenRevocation`, `jwtUnsigned`, `jwtKeyInjection`, `jwtWeakAlgorithm`, `probeReflection`, `probeTiming`, or `probeDifferential`.
+- `source`: `correlation`, `authMatrix`, `jwtInspector`, `probeAnalyzer`, or `oobCorrelator`.
+- `kind`: `correlationLead`, `horizontalBOLA`, `verticalBFLA`, `brokenRevocation`, `jwtUnsigned`, `jwtKeyInjection`, `jwtWeakAlgorithm`, `probeReflection`, `probeTiming`, `probeDifferential`, `oobBlindSSRF`, `oobBlindXXE`, `oobCommandInjection`, or `oobTemplateInjection`.
 - `tier`: optional `confirmedSignal`, `ambiguous`, or `noise`.
 - `evidence_ids` are opaque identifiers, not credential values.
 
+## GraphQL probe schema
+
+`wampum_audit_graphql` accepts:
+
+```json
+{
+  "endpoint": "https://api.client.test/graphql",
+  "production": true,
+  "introspection": "{\"data\":{\"__schema\":{...}}}",
+  "traffic": "{\"query\":\"query { user { passwordHash role } }\"}",
+  "object_ids": ["1", "2"]
+}
+```
+
+The endpoint must be in `AuthorizedScope`. `introspection` and `traffic` are optional individually, but at least one is required. `production: true` enables the exposed-introspection finding. Probe bodies contain field names and `{id}` placeholders only; credentials are never accepted.
+
+## OOB probe schema
+
+`wampum_correlate_oob` accepts:
+
+```json
+{
+  "interactions": "{\"protocol\":\"dns\",\"unique-id\":\"wampum-canary-001\",\"timestamp\":\"2026-12-18T12:00:00Z\"}",
+  "probes": [
+    {
+      "probe_id": "lead-ssrf-1",
+      "source": "leadProbe",
+      "kind": "blindSSRF",
+      "canary_id": "wampum-canary-001",
+      "host": "api.client.test",
+      "target": "https://api.client.test/fetch?url=https://oob.client.test/{id}"
+    }
+  ],
+  "window_start": "2026-12-18T00:00:00Z",
+  "window_end": "2026-12-18T23:59:59Z"
+}
+```
+
+`source` is `leadProbe` or `payloadMutation`; `kind` is `blindSSRF`, `blindXXE`, `blindCommandInjection`, or `blindTemplateInjection`. Canaries must be unique. The window defaults to the scope `valid_from`/`valid_until`, then to the last 24 hours. Every probe target is reauthorized against `AuthorizedScope`.
+
 ## Read-only guarantees
 
-- Correlation, lead planning, mutation, auth-matrix planning, and chain synthesis never execute a probe, create evidence, or promote a Finding.
+- Correlation, lead planning, mutation, auth-matrix planning, GraphQL auditing, OOB correlation, and chain synthesis never execute a probe, create evidence, or promote a Finding.
 - Auth-matrix execution requires explicit operator approval, refuses redirects, and uses `RequestReplayer` with the active `AuthorizedScope`.
 - Chains are `autoExecute=false`, `requiresOperatorApproval=true`, `createsEvidence=false`, and `promotesFindings=false`.
 - Credential values are never accepted by MCP. Plans and receipts contain storage type, header names, and redacted JWT posture only.
