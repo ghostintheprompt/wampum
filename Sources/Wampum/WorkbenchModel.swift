@@ -50,6 +50,37 @@ struct ReconRankedLead: Identifiable {
     let summary: String
 }
 
+struct AuthMatrixHandoff: Identifiable {
+    let id: String
+    let comparisonID: String
+    let method: String
+    let urlTemplate: String
+    let objectID: String?
+    let role: AuthContextMatrix.Role
+    let headerNames: [String]
+    let targetLabel: String
+}
+
+struct ProbeVerdictContext {
+    let host: String
+    let target: String
+    let verdict: ProbeResponseAnalyzer.Verdict
+}
+
+struct JWTSignalContext {
+    let report: JWTInspector.Report
+    let host: String
+    let target: String
+}
+
+struct CorrelationSourceRecord {
+    let tool: ScanSourceTool
+    let data: Data
+    let label: String
+    let engagementID: String
+    let contractHash: String
+}
+
 private struct BuildContextManifest {
     let includedFiles: [RequestContextFile]
     let omittedFiles: [RequestContextFile]
@@ -121,6 +152,29 @@ private struct BuildContextManifest {
     @Published var toolStatus="No external tool invoked."
     @Published var rankedReconLeads:[ReconRankedLead]=[]
     @Published var rankedReconLeadCount=0
+    @Published var correlationReport:AttackPathCorrelation.Report?
+    @Published var correlationStatus="No correlation graph built."
+    @Published var authMatrixPlan:AuthContextMatrix.Plan?
+    @Published var authMatrixAnalysis:AuthContextMatrix.Analysis?
+    @Published var authMatrixBusy=false
+    @Published var authMatrixStatus="No auth matrix planned."
+    @Published var authMatrixObjectIDs="1,2"
+    @Published var authMatrixMaxCells=256
+    @Published var authMatrixRoleIdentity:[String:String]=[:]
+    @Published var authMatrixHandoff:AuthMatrixHandoff?
+    @Published var authMatrixHandoffStatus=""
+    @Published var lastJWTContext:JWTSignalContext?
+    @Published var jwtContextHost=""
+    @Published var jwtContextTarget=""
+    @Published var probeVerdicts:[ProbeResponseAnalyzer.Verdict]=[]
+    @Published var exploitChainReport:ExploitChainSynthesizer.Report?
+    @Published var exploitChainStatus="No exploit chains synthesized."
+    @Published var includedExploitChainIDs:Set<String>=[]
+    var correlationSources:[CorrelationSourceRecord]=[]
+    var probeVerdictContexts:[ProbeVerdictContext]=[]
+    var probeVerdictCaseID:String?
+    var authMatrixCaseID:String?
+    var exploitChainCaseID:String?
     @Published var burpBase="http://127.0.0.1:1337"
     @Published var burpAPIKey=""
     var pendingDockerPlan:DockerControl.Plan?
@@ -1267,9 +1321,9 @@ private struct BuildContextManifest {
         guard let state=session.researchCase else{findingReport=nil;reportStatus="No research case active.";error="No research case with an evidence ledger is active.";return}
         do{
             let hash=try state.contract.digest()
-            let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,program:program.isEmpty ? nil:program,annotations:findingAnnotations)
+            let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,program:program.isEmpty ? nil:program,annotations:findingAnnotations,chains:includedExploitChains)
             findingReport=report
-            reportStatus="Report ready: \(report.findings.count) promoted finding(s), \(report.excluded.count) excluded. Export to save."
+            reportStatus="Report ready: \(report.findings.count) promoted finding(s), \(report.excluded.count) excluded, \(report.chains.count) review-only chain(s). Export to save."
         }catch{findingReport=nil;reportStatus="Report generation failed.";self.error=error.localizedDescription}
     }
 
@@ -1282,7 +1336,7 @@ private struct BuildContextManifest {
         guard let state=session.researchCase else{error="No research case active.";return}
         do{
             let hash=try state.contract.digest()
-            let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,program:program.isEmpty ? nil:program,annotations:findingAnnotations)
+            let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,program:program.isEmpty ? nil:program,annotations:findingAnnotations,chains:includedExploitChains)
             let sarifData=try SARIFExporter.generate(report:report,contractHash:hash,ledger:state.ledger,annotations:findingAnnotations)
             let safeCase=state.contract.id.replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:" ",with:"-")
             let stamp=ISO8601DateFormatter().string(from:report.generated).replacingOccurrences(of:":",with:"-")
@@ -1364,7 +1418,7 @@ private struct BuildContextManifest {
         Task{@MainActor in
             do{
                 let hash=try state.contract.digest()
-                let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,annotations:findingAnnotations)
+                let report=try FindingReport.generate(ledger:state.ledger,caseID:state.contract.id,contractHash:hash,annotations:findingAnnotations,chains:includedExploitChains)
                 let sarifData=try SARIFExporter.generate(report:report,contractHash:hash,ledger:state.ledger,annotations:findingAnnotations)
                 let events=((try? await networkGuard.recent()) ?? []).filter{ ev in
                     let hosts=Self.eventHosts(ev.destination)

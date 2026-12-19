@@ -15,6 +15,7 @@ private enum ReconSubTab: String, CaseIterable, Identifiable {
 private enum AccessSubTab: String, CaseIterable, Identifiable {
     case tokens = "Tokens, Headers & Bundles"
     case sweeps = "Identity & BOLA"
+    case matrix = "Auth Context Matrix"
     case temporal = "Temporal & Detection"
     var id: String { rawValue }
 }
@@ -160,6 +161,68 @@ struct ToolsPanel: View {
         case .subfinder, .gau: return "target.test"
         case .nmap: return "target.test or 10.20.0.10"
         default: return "https://api.target.test/"
+        }
+    }
+
+    private func authMatrixTarget(_ plan: AuthContextMatrix.Plan, id: String) -> AuthContextMatrix.Target? {
+        plan.targets.first { $0.id == id }
+    }
+
+    private func authMatrixCell(_ plan: AuthContextMatrix.Plan, id: String) -> AuthContextMatrix.Cell? {
+        plan.cells.first { $0.id == id }
+    }
+
+    private func authMatrixSignal(_ comparisonID: String) -> AuthContextMatrix.Signal? {
+        model.activeAuthMatrixAnalysis?.signals.first { $0.comparisonID == comparisonID }
+    }
+
+    private func authMatrixPath(_ target: AuthContextMatrix.Target?) -> String {
+        guard let target else { return "unknown target" }
+        let concrete = target.urlTemplate
+            .replacingOccurrences(of: "{id}", with: "1")
+            .replacingOccurrences(of: "{redacted}", with: "1")
+        return URLComponents(string: concrete)?.path ?? target.urlTemplate
+    }
+
+    private func differentialLabel(_ kind: AuthContextMatrix.DifferentialKind) -> String {
+        switch kind {
+        case .horizontalPrivilegeEscalation: return "BOLA / IDOR"
+        case .verticalPrivilegeEscalation: return "BFLA"
+        case .brokenTokenRevocation: return "Broken revocation"
+        }
+    }
+
+    private func confidenceTone(_ tier: ProbeResponseAnalyzer.ConfidenceTier?) -> StatusPill.Tone {
+        switch tier {
+        case .confirmedSignal: return .danger
+        case .ambiguous: return .warn
+        case .noise: return .neutral
+        case nil: return .neutral
+        }
+    }
+
+    private func priorityTone(_ priority: AttackPathCorrelation.Priority) -> StatusPill.Tone {
+        switch priority {
+        case .critical, .high: return .danger
+        case .medium: return .warn
+        case .low: return .info
+        case .informational: return .neutral
+        }
+    }
+
+    private func chainSignalSource(_ signalID: String) -> String {
+        if signalID.hasPrefix("auth:") { return "AuthContextMatrix" }
+        if signalID.hasPrefix("jwt:") { return "JWTInspector" }
+        if signalID.hasPrefix("probe:") { return "ProbeResponseAnalyzer" }
+        return "Correlation"
+    }
+
+    private func chainSignalSourceTone(_ source: String) -> StatusPill.Tone {
+        switch source {
+        case "AuthContextMatrix": return .danger
+        case "ProbeResponseAnalyzer": return .warn
+        case "JWTInspector": return .info
+        default: return .neutral
         }
     }
 
@@ -534,8 +597,15 @@ struct ToolsPanel: View {
 
                     HStack(spacing: 8) {
                         Button("Inspect Token") {
-                            do { jwtReport = try JWTInspector.inspect(jwtInput); jwtError = nil }
-                            catch { jwtReport = nil; jwtError = error.localizedDescription }
+                            do {
+                                let report = try JWTInspector.inspect(jwtInput)
+                                jwtReport = report
+                                jwtError = nil
+                                model.recordJWTInspection(report)
+                            } catch {
+                                jwtReport = nil
+                                jwtError = error.localizedDescription
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(jwtInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -547,8 +617,21 @@ struct ToolsPanel: View {
                             StatusPill(text: "alg: \(jwtReport.algorithm)", tone: jwtReport.algorithm.lowercased() == "none" ? .danger : .info)
                             StatusPill(text: jwtReport.signaturePresent ? "signed" : "unsigned", tone: jwtReport.signaturePresent ? .ok : .danger)
                             StatusPill(text: "exp: \(jwtReport.expiration.rawValue)", tone: .neutral)
+                            StatusPill(text: "chain signal ready", tone: .info)
                         }
                     }
+
+                    HStack(spacing: 8) {
+                        TextField("Bind JWT posture to host (optional)", text: $model.jwtContextHost)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Bind to authorized target URL (optional)", text: $model.jwtContextTarget)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    Text("Only header/algorithm/claim posture is retained; the token is never stored in the session or a chain receipt.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(WampumPalette.textMuted)
 
                     if let jwtError {
                         Text(jwtError).font(.system(size: 12)).foregroundStyle(WampumPalette.crimson)
@@ -713,6 +796,206 @@ struct ToolsPanel: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.replayBusy || model.busy || acURL.trimmingCharacters(in: .whitespaces).isEmpty || model.session.researchCase == nil)
+                }
+
+            case .matrix:
+                WorkbenchCard(
+                    "Auth Context Matrix",
+                    subtitle: "Five-persona BOLA/IDOR, BFLA, and broken-revocation planner (same engine as wampum_plan_auth_matrix); credentials stay in Keychain/memory handles and only header names are shown",
+                    icon: "person.3.sequence.fill",
+                    trailing: {
+                        if let plan = model.activeAuthMatrixPlan {
+                            StatusPill(text: "\(plan.comparisons.count) comparison(s)", tone: plan.comparisons.isEmpty ? .neutral : .info)
+                        }
+                    }
+                ) {
+                    HStack(spacing: 8) {
+                        StatusPill(
+                            text: model.correlationReport == nil ? "No graph" : "\(model.correlationReport?.paths.count ?? 0) path(s)",
+                            tone: model.correlationReport == nil ? .warn : .ok
+                        )
+                        Text(model.correlationStatus)
+                            .font(.system(size: 11))
+                            .foregroundStyle(WampumPalette.textSecondary)
+                            .lineLimit(2)
+                        Spacer()
+                        Button("Refresh Graph") { model.refreshCorrelationGraph() }
+                            .controlSize(.small)
+                            .disabled(model.busy || model.session.researchCase == nil)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("Object IDs (comma or space separated)", text: $model.authMatrixObjectIDs)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                        Stepper("Max cells \(model.authMatrixMaxCells)", value: $model.authMatrixMaxCells, in: 1...AuthContextMatrix.maxCells)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .frame(width: 155)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("1 · Plan Matrix") { model.planAuthMatrix() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.authMatrixBusy || model.busy || model.session.researchCase == nil)
+                        Button("2 · Run Approved Matrix") { model.runAuthMatrix() }
+                            .disabled(model.authMatrixBusy || model.replayBusy || model.busy || model.activeAuthMatrixPlan == nil)
+                        if model.authMatrixBusy { ProgressView().controlSize(.small) }
+                        Spacer()
+                    }
+
+                    HStack(spacing: 8) {
+                        StatusPill(
+                            text: "BOLA identities: \(model.authMatrixIdentityCount)",
+                            tone: model.authMatrixIdentityCount > 0 ? .ok : .warn
+                        )
+                        if !model.authMatrixCredentialHeaderNames.isEmpty {
+                            StatusPill(text: "headers: \(model.authMatrixCredentialHeaderNames.joined(separator: ", "))", tone: .info)
+                        }
+                        Text("Values remain in Keychain/memory handles.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(WampumPalette.textMuted)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Persona mapping")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(WampumPalette.textMuted)
+                        ForEach(AuthContextMatrix.Role.allCases, id: \.self) { role in
+                            HStack(spacing: 8) {
+                                Text(role.rawValue)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(WampumPalette.textPrimary)
+                                    .frame(width: 130, alignment: .leading)
+                                Picker("", selection: Binding(
+                                    get: { model.authMatrixRoleIdentity[role.rawValue] ?? "" },
+                                    set: { model.authMatrixRoleIdentity[role.rawValue] = $0 }
+                                )) {
+                                    Text("None / no credential").tag("")
+                                    ForEach(model.authMatrixIdentityLabels, id: \.self) { label in
+                                        Text(label).tag(label)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(maxWidth: 220)
+                                if let spec = model.activeAuthMatrixPlan?.roles.first(where: { $0.role == role }) {
+                                    StatusPill(text: spec.credentialStorage.rawValue, tone: spec.credentialStorage == .none ? .neutral : .info)
+                                    Text(spec.headerNames.isEmpty ? "no headers" : spec.headerNames.joined(separator: ", "))
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(WampumPalette.textMuted)
+                                }
+                            }
+                        }
+                    }
+
+                    if let plan = model.activeAuthMatrixPlan {
+                        HStack(spacing: 8) {
+                            StatusPill(text: "\(plan.cells.count) cell(s)", tone: .info)
+                            StatusPill(text: "\(plan.comparisons.count) comparison(s)", tone: plan.comparisons.isEmpty ? .neutral : .warn)
+                            StatusPill(text: "manifest \(String(plan.manifestSHA256.prefix(12)))…", tone: .neutral)
+                            Spacer()
+                        }
+                        Text(plan.detail)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(WampumPalette.textSecondary)
+                            .textSelection(.enabled)
+
+                        ForEach(plan.comparisons, id: \.id) { comparison in
+                            let target = authMatrixTarget(plan, id: comparison.targetID)
+                            let baseline = authMatrixCell(plan, id: comparison.baselineCellID)
+                            let test = authMatrixCell(plan, id: comparison.testCellID)
+                            let signal = authMatrixSignal(comparison.id)
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 8) {
+                                    StatusPill(text: differentialLabel(comparison.kind), tone: .info)
+                                    Text(authMatrixPath(target))
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(WampumPalette.textPrimary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Button("Load Cell") { model.loadAuthMatrixComparison(comparison.id) }
+                                        .controlSize(.small)
+                                }
+                                HStack(spacing: 8) {
+                                    Text("\(baseline?.role.rawValue ?? "baseline") → \(test?.role.rawValue ?? "test")")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(WampumPalette.textMuted)
+                                    if let objectID = comparison.objectID {
+                                        Text("object \(objectID)")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(WampumPalette.textMuted)
+                                    }
+                                    StatusPill(
+                                        text: signal?.tier.rawValue ?? "planned",
+                                        tone: confidenceTone(signal?.tier)
+                                    )
+                                    Spacer()
+                                }
+                            }
+                            .padding(8)
+                            .background(WampumPalette.input)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+
+                    if let analysis = model.activeAuthMatrixAnalysis {
+                        HStack(spacing: 8) {
+                            StatusPill(text: "Confirmed \(analysis.confirmedCount)", tone: analysis.confirmedCount > 0 ? .danger : .neutral)
+                            StatusPill(text: "Ambiguous \(analysis.ambiguousCount)", tone: analysis.ambiguousCount > 0 ? .warn : .neutral)
+                            StatusPill(text: "Noise \(analysis.noiseCount)", tone: .neutral)
+                            Spacer()
+                        }
+                        Text(analysis.detail)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(WampumPalette.textSecondary)
+                            .textSelection(.enabled)
+                    }
+
+                    if let handoff = model.authMatrixHandoff {
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 8) {
+                                StatusPill(text: "RequestReplayer handoff", tone: .info)
+                                StatusPill(text: handoff.role.rawValue, tone: .warn)
+                                StatusPill(text: handoff.method, tone: .neutral)
+                                Spacer()
+                            }
+                            Text(handoff.objectID.map { "\(handoff.targetLabel) · object \($0)" } ?? handoff.targetLabel)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(WampumPalette.textPrimary)
+                                .textSelection(.enabled)
+                            Text("Header names: \(handoff.headerNames.isEmpty ? "none" : handoff.headerNames.joined(separator: ", "))")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(WampumPalette.textMuted)
+                            HStack(spacing: 8) {
+                                Button("Run Approved Cell") { model.runAuthMatrixHandoff() }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(model.replayBusy || model.busy)
+                                Button("Run in BOLA Sweep") { model.runAuthMatrixHandoffAsBolaSweep() }
+                                    .disabled(model.replayBusy || model.busy || !handoff.urlTemplate.contains("{id}"))
+                                Button("Clear") {
+                                    model.authMatrixHandoff = nil
+                                    model.authMatrixHandoffStatus = ""
+                                }
+                                .controlSize(.small)
+                                Spacer()
+                            }
+                            if !model.authMatrixHandoffStatus.isEmpty {
+                                Text(model.authMatrixHandoffStatus)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(WampumPalette.textSecondary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .padding(10)
+                        .background(WampumPalette.elevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+
+                    if !model.authMatrixStatus.isEmpty {
+                        Text(model.authMatrixStatus)
+                            .font(.system(size: 11))
+                            .foregroundStyle(WampumPalette.textSecondary)
+                            .textSelection(.enabled)
+                    }
                 }
 
             case .temporal:
@@ -1091,6 +1374,146 @@ struct ToolsPanel: View {
             }
 
             WorkbenchCard(
+                "Exploit Chain Synthesizer",
+                subtitle: "Links correlation paths with confirmed AuthContextMatrix, JWTInspector, and ProbeResponseAnalyzer signals into review-only chains (same engine as wampum_synthesize_chains)",
+                icon: "point.3.connected.trianglepath.dotted",
+                trailing: {
+                    if let report = model.activeExploitChainReport {
+                        StatusPill(text: "\(report.chains.count) chain(s)", tone: report.chains.isEmpty ? .neutral : .warn)
+                    }
+                }
+            ) {
+                HStack(spacing: 8) {
+                    StatusPill(
+                        text: "Graph \(model.correlationReport?.paths.count ?? 0) path(s)",
+                        tone: model.correlationReport == nil ? .warn : .ok
+                    )
+                    StatusPill(
+                        text: "Auth \(model.activeAuthMatrixAnalysis?.confirmedCount ?? 0) confirmed",
+                        tone: (model.activeAuthMatrixAnalysis?.confirmedCount ?? 0) > 0 ? .danger : .neutral
+                    )
+                    StatusPill(
+                        text: model.lastJWTContext == nil ? "JWT none" : "JWT ready",
+                        tone: model.lastJWTContext == nil ? .neutral : .info
+                    )
+                    StatusPill(
+                        text: "Probe \(model.probeVerdicts.count)",
+                        tone: model.probeVerdicts.isEmpty ? .neutral : .info
+                    )
+                    Spacer()
+                    Button("Synthesize Chains") { model.synthesizeExploitChains() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.busy || model.session.researchCase == nil)
+                }
+
+                Text(model.exploitChainStatus)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(WampumPalette.textSecondary)
+                    .textSelection(.enabled)
+
+                if let report = model.activeExploitChainReport {
+                    HStack(spacing: 8) {
+                        StatusPill(text: "\(report.chains.count) review-only chain(s)", tone: report.chains.isEmpty ? .neutral : .warn)
+                        StatusPill(text: "\(model.includedExploitChainIDs.count) included in report", tone: model.includedExploitChainIDs.isEmpty ? .neutral : .ok)
+                        Spacer()
+                    }
+                    ForEach(report.chains) { chain in
+                        let isIncluded = model.includedExploitChainIDs.contains(chain.id)
+                        DisclosureGroup {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(Array(chain.steps.enumerated()), id: \.offset) { index, step in
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Text("\(index + 1)")
+                                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(WampumPalette.accent)
+                                            .frame(width: 18, alignment: .trailing)
+                                        StatusPill(text: step.kind.rawValue, tone: .info)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(step.target)
+                                                .font(.system(size: 11.5, design: .monospaced))
+                                                .foregroundStyle(WampumPalette.textPrimary)
+                                                .textSelection(.enabled)
+                                            Text(step.rationale)
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(WampumPalette.textSecondary)
+                                                .lineLimit(2)
+                                        }
+                                        Spacer()
+                                        StatusPill(
+                                            text: step.scopeChecked ? "scope checked" : "scope review",
+                                            tone: step.scopeChecked ? .ok : .warn
+                                        )
+                                    }
+                                    .padding(6)
+                                    .background(WampumPalette.input)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                                }
+                                HStack(spacing: 8) {
+                                    Text("Signal sources:")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(WampumPalette.textMuted)
+                                    ForEach(Array(Set(chain.signalIDs.map { chainSignalSource($0) })).sorted(), id: \.self) { source in
+                                        StatusPill(text: source, tone: chainSignalSourceTone(source))
+                                    }
+                                    Spacer()
+                                    StatusPill(text: chain.autoExecute ? "auto" : "no auto-execute", tone: chain.autoExecute ? .danger : .ok)
+                                    StatusPill(text: chain.promotesFindings ? "promotes" : "no promotion", tone: chain.promotesFindings ? .danger : .ok)
+                                }
+                                HStack(spacing: 8) {
+                                    Text("Receipt")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(WampumPalette.textMuted)
+                                    Text(String(chain.receiptSHA256.prefix(16)) + "…")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(WampumPalette.textSecondary)
+                                        .textSelection(.enabled)
+                                    Spacer()
+                                    StatusPill(text: "CWE \(chain.cwe ?? "n/a")", tone: .neutral)
+                                }
+                                if !chain.rationale.isEmpty {
+                                    Text(chain.rationale)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(WampumPalette.textSecondary)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            .padding(.top, 6)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Button {
+                                    model.toggleExploitChainInclusion(chain.id)
+                                } label: {
+                                    Image(systemName: isIncluded ? "checkmark.square.fill" : "square")
+                                        .foregroundStyle(isIncluded ? WampumPalette.emerald : WampumPalette.textMuted)
+                                }
+                                .buttonStyle(.plain)
+                                Text(chain.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(WampumPalette.textPrimary)
+                                    .lineLimit(1)
+                                StatusPill(text: chain.priority.rawValue, tone: priorityTone(chain.priority))
+                                Text("score \(chain.score)")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(WampumPalette.textMuted)
+                                Spacer()
+                                Text(chain.host)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(WampumPalette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(8)
+                        .background(WampumPalette.input)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                } else {
+                    Text("Run Synthesize Chains after planning/executing an auth matrix, inspecting a JWT, or importing multi-tool scan output.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(WampumPalette.textSecondary)
+                }
+            }
+
+            WorkbenchCard(
                 "Promote Pinned Evidence to Approved Claim (\(evidenceItems.count) Pinned)",
                 subtitle: "Select SHA-256-pinned host receipts captured by Wampum tools, verify claim phrasing against FindingGate, and record an operator approval.",
                 icon: "plus.viewfinder",
@@ -1348,6 +1771,7 @@ struct ToolsPanel: View {
                 HStack(spacing: 8) {
                     if let r = model.findingReport {
                         StatusPill(text: "\(r.findings.count) Finding(s) · \(r.excluded.count) Excluded", tone: r.findings.isEmpty ? .neutral : .ok)
+                        StatusPill(text: "\(r.chains.count) Chain(s)", tone: r.chains.isEmpty ? .neutral : .warn)
                         Button("Export Markdown + Bundle…") {
                             let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false; p.prompt = "Export Here"
                             if p.runModal() == .OK, let u = p.url { model.exportFindingReport(program: reportProgram.trimmingCharacters(in: .whitespaces), to: u) }
