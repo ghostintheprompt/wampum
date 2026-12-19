@@ -129,6 +129,45 @@ public enum WampumMCPToolCatalog {
             ], required: ["sources"], includeScope: true)
         ),
         MCPTool(
+            name: "wampum_audit_graphql",
+            description: "Offline GraphQL introspection and raw query/mutation audit. Extracts types, root operations, sensitive fields, and deep/aliased selections; emits review-only RequestReplayer and AuthContextMatrix probe plans across five personas. Read-only: autoExecute=false, requiresOperatorApproval=true, createsEvidence=false, promotesFindings=false; credential values are never accepted.",
+            inputSchema: schema([
+                "endpoint": string("Authorized GraphQL HTTP(S) endpoint."),
+                "introspection": string("Optional raw GraphQL introspection JSON."),
+                "traffic": string("Optional raw GraphQL query/mutation JSONL or document text."),
+                "production": boolean("Mark the endpoint as production-labelled (default false)."),
+                "object_ids": array(of: string("Object identifier to test across peer tenants."), description: "Optional object IDs for body placeholders (default 1,2)."),
+                "max_operations": integer("Maximum parsed/generated operations (default 40, capped at 200).")
+            ], required: ["endpoint"], includeScope: true)
+        ),
+        MCPTool(
+            name: "wampum_correlate_oob",
+            description: "Correlate payload-stripped interactsh-client JSONL callbacks with registered LeadProbePlanner/PayloadMutator canaries inside AuthorizedScope and the engagement window. Confirmed OOB matches become ProbeResponseAnalyzer confirmedSignal LEADS and can feed ExploitChainSynthesizer. Read-only: autoExecute=false, requiresOperatorApproval=true, createsEvidence=false, promotesFindings=false; payloads are stripped.",
+            inputSchema: schema([
+                "interactions": string("Raw interactsh-client -json JSONL; raw payloads are stripped on import."),
+                "probes": array(
+                    of: objectSchema(
+                        properties: [
+                            "probe_id": string("LeadProbePlanner or PayloadMutator probe ID."),
+                            "source": enumeration(["leadProbe", "payloadMutation"], "Probe producer."),
+                            "kind": enumeration(["blindSSRF", "blindXXE", "blindCommandInjection", "blindTemplateInjection"], "Blind OOB class."),
+                            "canary_id": string("Unique correlation ID embedded in the probe."),
+                            "host": string("In-scope target host."),
+                            "target": string("Authorized URL or URL template."),
+                            "method": string("HTTP method (default GET)."),
+                            "cwe": string("Optional CWE override."),
+                            "evidence_ids": array(of: string("Opaque evidence or receipt ID."), description: "Optional opaque evidence identifiers.")
+                        ],
+                        description: "One registered probe canary.",
+                        required: ["probe_id", "source", "kind", "canary_id", "host", "target"]
+                    ),
+                    description: "Registered LeadProbePlanner or PayloadMutator canaries."
+                ),
+                "window_start": string("Optional ISO-8601 callback window start; defaults to scope valid_from or now-24h."),
+                "window_end": string("Optional ISO-8601 callback window end; defaults to scope valid_until or now.")
+            ], required: ["interactions", "probes"], includeScope: true)
+        ),
+        MCPTool(
             name: "wampum_synthesize_chains",
             description: "Synthesize multi-step exploit-chain proposals from scope-gated correlation paths and redacted signals produced by AuthContextMatrix, JWTInspector, and ProbeResponseAnalyzer. Read-only: autoExecute=false, requiresOperatorApproval=true, createsEvidence=false, promotesFindings=false. Every step is AuthorizedScope-checked; credential values are never accepted.",
             inputSchema: schema([
@@ -136,8 +175,8 @@ public enum WampumMCPToolCatalog {
                 "signals": array(
                     of: objectSchema(
                         properties: [
-                            "source": enumeration(["correlation", "authMatrix", "jwtInspector", "probeAnalyzer"], "Signal producer."),
-                            "kind": enumeration(["correlationLead", "horizontalBOLA", "verticalBFLA", "brokenRevocation", "jwtUnsigned", "jwtKeyInjection", "jwtWeakAlgorithm", "probeReflection", "probeTiming", "probeDifferential"], "Redacted signal kind."),
+                            "source": enumeration(["correlation", "authMatrix", "jwtInspector", "probeAnalyzer", "oobCorrelator"], "Signal producer."),
+                            "kind": enumeration(["correlationLead", "horizontalBOLA", "verticalBFLA", "brokenRevocation", "jwtUnsigned", "jwtKeyInjection", "jwtWeakAlgorithm", "probeReflection", "probeTiming", "probeDifferential", "oobBlindSSRF", "oobBlindXXE", "oobCommandInjection", "oobTemplateInjection"], "Redacted signal kind."),
                             "host": string("Observed host for the signal."),
                             "target": string("Authorized URL or URL template; credential values are redacted."),
                             "title": string("Short redacted signal title."),

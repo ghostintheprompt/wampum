@@ -229,6 +229,7 @@ public enum AuthContextMatrix {
         public let id: String
         public let method: String
         public let urlTemplate: String
+        public let body: String?
         public let objectIDs: [String]
         public let allowedRoles: [Role]
         /// Role raw value -> object IDs that role legitimately owns.
@@ -238,25 +239,34 @@ public enum AuthContextMatrix {
             id: String? = nil,
             method: String = "GET",
             urlTemplate: String,
+            body: String? = nil,
             objectIDs: [String] = ["1", "2"],
             allowedRoles: [Role]? = nil,
             ownership: [String: [String]]? = nil
         ) throws {
             let normalizedMethod = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            guard ["GET", "HEAD", "OPTIONS"].contains(normalizedMethod) else {
-                throw WorkbenchError.invalid("Auth matrix planning supports read-only GET, HEAD, or OPTIONS targets.")
+            let normalizedBody = body?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let allowedMethods = normalizedBody == nil ? ["GET", "HEAD", "OPTIONS"] : ["GET", "HEAD", "OPTIONS", "POST"]
+            guard allowedMethods.contains(normalizedMethod) else {
+                throw WorkbenchError.invalid("Auth matrix planning supports read-only GET/HEAD/OPTIONS targets, plus POST when a review-only body is supplied.")
+            }
+            if let normalizedBody {
+                guard !normalizedBody.isEmpty, normalizedBody.utf8.count <= 65_536, !normalizedBody.contains("\0") else {
+                    throw WorkbenchError.invalid("Auth matrix POST body must be non-empty, NUL-free, and at most 64 KB.")
+                }
             }
             let normalizedTemplate = try Self.normalizeTemplate(urlTemplate)
             let cleanIDs = Self.normalizedObjectIDs(objectIDs)
-            let usesObjects = normalizedTemplate.contains("{id}")
+            let usesObjects = normalizedTemplate.contains("{id}") || (normalizedBody?.contains("{id}") ?? false)
             let effectiveIDs = usesObjects ? cleanIDs : []
             let roles = Self.normalizedRoles(allowedRoles ?? Self.defaultAllowedRoles(for: normalizedTemplate))
             let owners = Self.normalizedOwnership(ownership ?? Self.defaultOwnership(objectIDs: effectiveIDs), objectIDs: effectiveIDs, roles: roles)
             self.id = id?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 ? id!.trimmingCharacters(in: .whitespacesAndNewlines)
-                : "target-" + ToolReceipt.hash(Data("\(normalizedMethod)\n\(normalizedTemplate)\n\(effectiveIDs.joined(separator: ","))".utf8)).prefix(16)
+                : "target-" + ToolReceipt.hash(Data("\(normalizedMethod)\n\(normalizedTemplate)\n\(normalizedBody ?? "")\n\(effectiveIDs.joined(separator: ","))".utf8)).prefix(16)
             self.method = normalizedMethod
             self.urlTemplate = normalizedTemplate
+            self.body = normalizedBody
             self.objectIDs = effectiveIDs
             self.allowedRoles = roles
             self.ownership = owners
@@ -269,18 +279,7 @@ public enum AuthContextMatrix {
         }
 
         public func materialize(objectID: String?) throws -> URL {
-            let replacement: String
-            if let objectID {
-                let clean = objectID.trimmingCharacters(in: .whitespacesAndNewlines)
-                let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-                guard !clean.isEmpty, clean.utf8.count <= 128,
-                      clean.unicodeScalars.allSatisfy({ $0.isASCII && allowed.contains($0) }) else {
-                    throw WorkbenchError.invalid("Object ID must be a short ASCII identifier without path or query separators.")
-                }
-                replacement = clean
-            } else {
-                replacement = "1"
-            }
+            let replacement = try Self.cleanObjectID(objectID) ?? "1"
             let concrete = urlTemplate
                 .replacingOccurrences(of: "{id}", with: replacement)
                 .replacingOccurrences(of: "{redacted}", with: replacement)
@@ -292,8 +291,16 @@ public enum AuthContextMatrix {
             return url
         }
 
+        public func materializeBody(objectID: String?) throws -> String? {
+            guard let body else { return nil }
+            let replacement = try Self.cleanObjectID(objectID) ?? "1"
+            return body
+                .replacingOccurrences(of: "{id}", with: replacement)
+                .replacingOccurrences(of: "{redacted}", with: replacement)
+        }
+
         public func redactedMaterial() -> [String: Any] {
-            [
+            var material: [String: Any] = [
                 "id": id,
                 "method": method,
                 "url_template": urlTemplate,
@@ -301,6 +308,10 @@ public enum AuthContextMatrix {
                 "allowed_roles": allowedRoles.map(\.rawValue),
                 "ownership": ownership
             ]
+            if let body {
+                material["body_sha256"] = ToolReceipt.hash(Data(body.utf8))
+            }
+            return material
         }
 
         public static func targets(from graph: AttackPathCorrelation.CorrelationGraph, objectIDs: [String] = ["1", "2"]) throws -> [Target] {
@@ -324,6 +335,17 @@ public enum AuthContextMatrix {
                 }
                 return try Target(urlTemplate: lead.request.urlTemplate, objectIDs: [])
             }
+        }
+
+        private static func cleanObjectID(_ objectID: String?) throws -> String? {
+            guard let objectID else { return nil }
+            let clean = objectID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+            guard !clean.isEmpty, clean.utf8.count <= 128,
+                  clean.unicodeScalars.allSatisfy({ $0.isASCII && allowed.contains($0) }) else {
+                throw WorkbenchError.invalid("Object ID must be a short ASCII identifier without path or query separators.")
+            }
+            return clean
         }
 
         private static func normalizeTemplate(_ raw: String) throws -> String {
@@ -428,13 +450,14 @@ public enum AuthContextMatrix {
         public let role: Role
         public let method: String
         public let url: String
+        public let body: String?
         public let objectID: String?
         public let expectedAuthorized: Bool
         public let headerNames: [String]
         public let followRedirects: Bool
 
         public func redactedMaterial() -> [String: Any] {
-            [
+            var material: [String: Any] = [
                 "id": id,
                 "target_id": targetID,
                 "role": role.rawValue,
@@ -445,6 +468,10 @@ public enum AuthContextMatrix {
                 "header_names": headerNames,
                 "follow_redirects": followRedirects
             ]
+            if let body {
+                material["body_sha256"] = ToolReceipt.hash(Data(body.utf8))
+            }
+            return material
         }
     }
 
@@ -616,16 +643,18 @@ public enum AuthContextMatrix {
             for objectID in objects {
                 for persona in roles {
                     let url = try target.materialize(objectID: objectID)
+                    let body = try target.materializeBody(objectID: objectID)
                     _ = try scope.authorize(url, explicitPort: url.port, explicitPath: url.path)
                     let expected = target.expectedAuthorized(role: persona.role, objectID: objectID)
                     let key = cellKey(targetID: target.id, role: persona.role, objectID: objectID)
-                    let id = "cell-" + ToolReceipt.hash(Data("\(key)\n\(url.absoluteString)".utf8)).prefix(16)
+                    let id = "cell-" + ToolReceipt.hash(Data("\(key)\n\(url.absoluteString)\n\(body ?? "")".utf8)).prefix(16)
                     let cell = Cell(
                         id: id,
                         targetID: target.id,
                         role: persona.role,
                         method: target.method,
                         url: url.absoluteString,
+                        body: body,
                         objectID: objectID,
                         expectedAuthorized: expected,
                         headerNames: persona.credential.headerNames,
@@ -784,6 +813,8 @@ public enum AuthContextMatrix {
             let result = try await replayer.send(
                 method: cell.method,
                 url: url,
+                baseHeaders: cell.body == nil ? [:] : ["Content-Type": "application/json"],
+                body: cell.body.map { Data($0.utf8) },
                 identity: identity,
                 scope: scope,
                 maxBody: maxBody,

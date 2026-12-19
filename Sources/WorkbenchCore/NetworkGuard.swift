@@ -21,7 +21,7 @@ public actor NetworkGuard {
         let url=directory.appendingPathComponent("network-events.jsonl")
         let event=NetworkEvent(id:UUID(),at:Date(),component:component,destination:destination,decision:decision,detail:detail)
         var data=try JSONEncoder().encode(event);data.append(10)
-        if !FileManager.default.fileExists(atPath:url.path){FileManager.default.createFile(atPath:url.path,contents:nil,attributes:[.posixPermissions:0o600])}
+        if !FileManager.default.fileExists(atPath:url.path){_ = FileManager.default.createFile(atPath:url.path,contents:nil,attributes:[.posixPermissions:0o600])}
         let handle=try FileHandle(forWritingTo:url);defer{try? handle.close()};try handle.seekToEnd();try handle.write(contentsOf:data)
     }
     public func authorize(_ url:URL,component:String,operation:String) throws {

@@ -41,7 +41,7 @@ func synthesizerSignals(from args: [String: Any]) throws -> [ExploitChainSynthes
     return try raw.map { item in
         guard let sourceRaw = item["source"] as? String,
               let source = ExploitChainSynthesizer.SignalSource(rawValue: sourceRaw) else {
-            throw WorkbenchError.invalid("Each signal needs a source of correlation, authMatrix, jwtInspector, or probeAnalyzer.")
+            throw WorkbenchError.invalid("Each signal needs a source of correlation, authMatrix, jwtInspector, probeAnalyzer, or oobCorrelator.")
         }
         guard let kindRaw = item["kind"] as? String,
               let kind = ExploitChainSynthesizer.SignalKind(rawValue: kindRaw) else {
@@ -61,6 +61,47 @@ func synthesizerSignals(from args: [String: Any]) throws -> [ExploitChainSynthes
             title: (item["title"] as? String) ?? "\(kind.rawValue) signal",
             detail: (item["detail"] as? String) ?? "",
             tier: tier,
+            cwe: item["cwe"] as? String,
+            evidenceIDs: (item["evidence_ids"] as? [String]) ?? []
+        )
+    }
+}
+
+
+func isoDate(_ raw: String?) -> Date? {
+    guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = fractional.date(from: raw) { return date }
+    let standard = ISO8601DateFormatter()
+    standard.formatOptions = [.withInternetDateTime]
+    return standard.date(from: raw)
+}
+
+func oobProbes(from args: [String: Any]) throws -> [OOBSignalCorrelator.ProbeReference] {
+    guard let raw = args["probes"] as? [[String: Any]], !raw.isEmpty else {
+        throw WorkbenchError.invalid("probes must be a non-empty array of registered canaries.")
+    }
+    return try raw.map { item in
+        guard let probeID = item["probe_id"] as? String,
+              let sourceRaw = item["source"] as? String,
+              let source = OOBSignalCorrelator.Source(rawValue: sourceRaw),
+              let kindRaw = item["kind"] as? String,
+              let kind = OOBSignalCorrelator.BlindKind(rawValue: kindRaw),
+              let canary = item["canary_id"] as? String,
+              let host = item["host"] as? String,
+              let target = item["target"] as? String else {
+            throw WorkbenchError.invalid("Each OOB probe needs probe_id, source, kind, canary_id, host, and target.")
+        }
+        return try OOBSignalCorrelator.ProbeReference(
+            id: item["id"] as? String,
+            probeID: probeID,
+            source: source,
+            kind: kind,
+            canaryID: canary,
+            host: host,
+            target: target,
+            method: (item["method"] as? String) ?? "GET",
             cwe: item["cwe"] as? String,
             evidenceIDs: (item["evidence_ids"] as? [String]) ?? []
         )
@@ -343,6 +384,58 @@ while let line = readLine() {
                     "ok": true,
                     "source_count": sources.count,
                     "plan": try jsonObject(plan)
+                ]
+
+            case "wampum_audit_graphql":
+                let scope = makeScope(from: args)
+                try scope.validate()
+                let endpoint = GraphQLAuditor.Endpoint(
+                    url: (args["endpoint"] as? String) ?? "",
+                    production: (args["production"] as? Bool) ?? false
+                )
+                let introspection = (args["introspection"] as? String).map { Data($0.utf8) }
+                let traffic = (args["traffic"] as? String).map { Data($0.utf8) }
+                let audit = try GraphQLAuditor.audit(
+                    endpoint: endpoint,
+                    introspection: introspection,
+                    traffic: traffic,
+                    scope: scope,
+                    objectIDs: (args["object_ids"] as? [String]) ?? ["1", "2"],
+                    maxOperations: (args["max_operations"] as? Int) ?? 40
+                )
+                resultPayload = [
+                    "ok": true,
+                    "audit": try jsonObject(audit)
+                ]
+
+            case "wampum_correlate_oob":
+                let scope = makeScope(from: args)
+                try scope.validate()
+                guard let interactions = args["interactions"] as? String else {
+                    throw WorkbenchError.invalid("interactions must be raw interactsh-client JSONL.")
+                }
+                let probes = try oobProbes(from: args)
+                let now = Date()
+                let start = isoDate(args["window_start"] as? String)
+                    ?? isoDate(scope.validFrom)
+                    ?? now.addingTimeInterval(-86_400)
+                let end = isoDate(args["window_end"] as? String)
+                    ?? isoDate(scope.validUntil)
+                    ?? now
+                guard start <= end else {
+                    throw WorkbenchError.invalid("OOB correlation window start must not be after its end.")
+                }
+                let report = try OOBSignalCorrelator.correlate(
+                    interactionData: Data(interactions.utf8),
+                    probes: probes,
+                    scope: scope,
+                    window: DateInterval(start: start, end: end),
+                    now: now
+                )
+                resultPayload = [
+                    "ok": true,
+                    "report": try jsonObject(report),
+                    "chain_signals": try jsonObject(report.chainSignals())
                 ]
 
             case "wampum_synthesize_chains":
