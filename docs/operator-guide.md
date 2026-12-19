@@ -1,15 +1,15 @@
 # Wampum operator guide
 
-Current main: December 18, 2026. This guide mirrors `Sources/WampumMCP/main.swift`, `Sources/WorkbenchCore/WampumMCPToolCatalog.swift`, and the native SwiftUI panels in `Sources/Wampum/ToolsPanel.swift`.
+Current main: December 19, 2026. This guide mirrors `Sources/WampumMCP/main.swift`, `Sources/WorkbenchCore/WampumMCPToolCatalog.swift`, and the native SwiftUI panels in `Sources/Wampum/ToolsPanel.swift`.
 
 ## Release verification
 
 | Check | Current result |
 |---|---|
-| `WampumVerify` | **WAMPUM UNIFIED VERIFICATION: 212 passed, 0 failed** |
+| `WampumVerify` | **WAMPUM UNIFIED VERIFICATION: 224 passed, 0 failed** |
 | Python sandbox-exec / independent oracle | **37-test suite, 0 failures** (16 macOS-only skips on Linux) |
-| Swift binary targets | **7**: `Wampum`, `WampumController`, `WampumIntegrity`, `WampumDocument`, `WampumQuality`, `WampumMCP`, `WampumVerify` |
-| Native MCP catalog | **17 tools** |
+| Swift binary targets | **8**: `Wampum`, `WampumController`, `WampumIntegrity`, `WampumDocument`, `WampumQuality`, `WampumMCP`, `WampumVerify`, `WampumCLI` |
+| Native MCP catalog | **19 tools** |
 
 ```sh
 scripts/build-app.sh
@@ -48,6 +48,31 @@ Recon imports / scoped runs
   -> FindingReport / SARIF / signed bundle
 ```
 
+### Live flow ingestion
+
+1. Capture or export a HAR 1.2 archive, Caido JSON, mitmproxy JSONL, or Burp XML file. Keep the export within `32 MB` and `5,000` records.
+2. Open **Recon -> Import & Leads -> Live Flow Ingest**, choose the format, and select **Choose Flow Export...**.
+3. The ingestor rejects out-of-scope hosts, ignores records outside the engagement window, and discards raw `Authorization`, `Cookie`, API-key, query, and response-body values.
+4. Inspect sanitized flows, extracted endpoints and parameter names, `/graphql` operations, and the five `AuthContextMatrix` persona hints.
+5. Select **Plan Auth Matrix from Flows** or **Synthesize Chains from Flows** to create review-only plans. Neither action sends a request, creates evidence, or promotes a finding.
+
+## Headless CLI (`WampumCLI`)
+
+`WampumCLI` mirrors the offline engines for terminal and CI use. All output is sorted-key JSON; `--output` writes a file instead of stdout. Commands never execute a request, create evidence, or promote a finding.
+
+```sh
+.build/release/WampumCLI correlate --sources sources.json --scope scope.json
+.build/release/WampumCLI graphql-audit --endpoint https://api.example.test/graphql --introspection introspection.json --traffic traffic.jsonl --scope scope.json
+.build/release/WampumCLI oob-correlate --interactions interactsh.jsonl --probes probes.json --scope scope.json
+.build/release/WampumCLI auth-matrix --sources sources.json --scope scope.json --object-ids 1,2
+.build/release/WampumCLI synthesize-chains --sources sources.json --signals signals.json --scope scope.json
+.build/release/WampumCLI ingest-flows --format har --input flows.har --scope scope.json
+.build/release/WampumCLI verify-sarif --file report.sarif.json
+.build/release/WampumCLI verify-bundle --bundle path/to/wampum-engagement-CASE-STAMP
+```
+
+The `--scope` file uses the same keys as the MCP scope object. `--format` accepts `har`, `caido`, `mitmproxy`, or `burp`.
+
 ## Active CLI planners
 
 All plans are frozen `argv` vectors for explicit operator approval. Extra arguments cannot add positional targets. The target host is reauthorized against `AuthorizedScope` immediately before launch.
@@ -76,7 +101,7 @@ All plans are frozen `argv` vectors for explicit operator approval. Extra argume
 
 The catalog in `WampumMCPToolCatalog.swift` is the single source of truth; `tools/list` and the verifier read the same definitions.
 
-## MCP tools (17)
+## MCP tools (19)
 
 Every tool with an RoE surface accepts the common scope object. Required keys are marked.
 
@@ -99,6 +124,8 @@ Every tool with an RoE surface accepts the common scope object. Required keys ar
 | `wampum_audit_graphql` | `endpoint` | `introspection`, `traffic`, `production`, `object_ids`, `max_operations`, scope | Audit introspection/query traffic and emit sensitive-field, depth/alias, and authorization-gap review candidates plus five-persona probe plans. |
 | `wampum_correlate_oob` | `interactions`, `probes` | `window_start`, `window_end`, scope | Correlate payload-stripped Interactsh callbacks to registered canaries and emit confirmedSignal chain inputs. |
 | `wampum_synthesize_chains` | `sources` | `signals`, `max_chains`, scope | Synthesize review-only multi-step chains from correlation paths and redacted auth/JWT/probe/OOB signals. |
+| `wampum_ingest_flows` | `format`, `content` | `window_start`, `window_end`, scope | Ingest bounded HAR 1.2 / Caido / mitmproxy / Burp flows; extract endpoints, parameter names, auth header names, and `/graphql` operations while stripping raw values and response bodies. |
+| `wampum_verify_bundle` | `bundle_path` | none | Verify a local `wampum-attestation/v1` bundle offline: Ed25519 signature, canonical payload hash, RFC 6962 Merkle root, report digests, and bundled evidence bytes. |
 
 ## Common scope object
 

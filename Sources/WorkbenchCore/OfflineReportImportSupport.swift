@@ -19,7 +19,8 @@ enum OfflineReportImportSupport {
         _ rawTarget: String,
         source: String,
         line: Int,
-        scope: AuthorizedScope
+        scope: AuthorizedScope,
+        now: Date = Date()
     ) throws -> ScopedReportTarget {
         let target = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty, !target.contains(where: \.isWhitespace),
@@ -43,7 +44,7 @@ enum OfflineReportImportSupport {
         guard let authorizationURL = authority.url else {
             throw WorkbenchError.invalid("\(source) line \(line) has a malformed host.")
         }
-        let host = try scope.authorize(authorizationURL, explicitPort: port, explicitPath: canonicalPath).lowercased()
+        let host = try scope.authorize(authorizationURL, explicitPort: port, explicitPath: canonicalPath, now: now).lowercased()
         let pathShape = try sanitizedPathShape(components.percentEncodedPath, source: source, line: line)
         return ScopedReportTarget(host: host, scheme: scheme, port: port, pathShape: pathShape)
     }

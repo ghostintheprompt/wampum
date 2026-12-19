@@ -1680,10 +1680,44 @@ do {
         "OOBSignalCorrelator fails closed outside AuthorizedScope"
     )
 
-    t.check(WampumMCPToolCatalog.tools.count == 17, "WampumMCP catalog exposes 17 tools")
+    t.check(WampumMCPToolCatalog.tools.count == 19, "WampumMCP catalog exposes 19 tools")
     t.check(WampumMCPToolCatalog.tools.contains { $0.name == "wampum_audit_graphql" } && WampumMCPToolCatalog.tools.contains { $0.name == "wampum_correlate_oob" }, "WampumMCP exposes GraphQL and OOB correlation tools")
 } catch {
     t.check(false, "Section 14 threw: \(error)")
+}
+
+do {
+    let flowScope = AuthorizedScope(["api.client.test"], allowedPorts: [443])
+    let har = Data(#"""
+    {"log":{"version":"1.2","entries":[
+      {"startedDateTime":"2026-12-18T12:00:00.000Z","request":{"method":"GET","url":"https://api.client.test/v1/users/12345?token=SECRET-QUERY&page=2","headers":[{"name":"Authorization","value":"Bearer SECRET-AUTH"},{"name":"Cookie","value":"session=SECRET-COOKIE"}]},"response":{"status":200,"content":{"text":"RESPONSE-BODY-SECRET"}}},
+      {"startedDateTime":"2026-12-18T12:01:00.000Z","request":{"method":"POST","url":"https://api.client.test/graphql","headers":[{"name":"Authorization","value":"Bearer SECRET-AUTH"}],"postData":{"mimeType":"application/json","text":"{\"query\":\"query Users { users { passwordHash role } }\"}"}},"response":{"status":200}}
+    ]}}
+    """#.utf8)
+    let flowReport = try LiveFlowIngestor.ingest(data: har, format: .har, scope: flowScope)
+    t.check(flowReport.flows.count == 2 && flowReport.corpus.hosts == ["api.client.test"], "LiveFlowIngestor ingests bounded HAR flows inside AuthorizedScope")
+    t.check(flowReport.corpus.endpoints.contains { $0.pathShape == "/v1/users/{redacted}" } && flowReport.corpus.parameters.contains { $0.name == "token" }, "LiveFlowIngestor extracts endpoint shapes, path parameters, and query parameter names")
+    let flowJSON = (try? JSONEncoder().encode(flowReport)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    t.check(!flowJSON.contains("SECRET-AUTH") && !flowJSON.contains("SECRET-COOKIE") && !flowJSON.contains("SECRET-QUERY") && !flowJSON.contains("RESPONSE-BODY-SECRET") && !flowReport.rawPayloadsRetained, "LiveFlowIngestor strips credential values, query values, cookies, and response bodies")
+    t.check(flowReport.graphQLOperations.contains { $0.sensitiveFields.contains { $0.fieldName == "passwordHash" } }, "LiveFlowIngestor extracts /graphql queries and sensitive fields")
+    t.check(flowReport.personaDiscovery.count == AuthContextMatrix.Role.allCases.count && flowReport.personaDiscovery.first { $0.role == .unauthenticated }?.observedHeaderNames == [] && flowReport.personaDiscovery.first { $0.role == .highPrivilege }?.observedHeaderNames.contains("authorization") == true, "LiveFlowIngestor derives five AuthContextMatrix persona hints from observed header names")
+    t.check(flowReport.correlation().paths.contains { $0.ruleID == AttackPathCorrelation.Rule.parameterizedLiveSurface.rawValue }, "LiveFlowIngestor flows feed AttackPathCorrelation")
+    t.check(!(try flowReport.authMatrixPlan(scope: flowScope)).cells.isEmpty, "LiveFlowIngestor flows feed AuthContextMatrix planning")
+
+    let burpRequest = "GET /v1/orders/98765?api_key=SECRET-QUERY HTTP/1.1\r\nHost: api.client.test\r\nAuthorization: Bearer SECRET-AUTH\r\n\r\n"
+    let burpXML = """
+    <items><item><url>https://api.client.test/v1/orders/98765?api_key=SECRET-QUERY</url><host>api.client.test</host><port>443</port><protocol>https</protocol><method>GET</method><path>/v1/orders/98765?api_key=SECRET-QUERY</path><status>200</status><request base64="false"><![CDATA[\(burpRequest)]]></request><response base64="false"><![CDATA[RESPONSE-BODY-SECRET]]></response></item></items>
+    """
+    let burpReport = try LiveFlowIngestor.ingest(data: Data(burpXML.utf8), format: .burp, scope: flowScope)
+    t.check(burpReport.flows.count == 1 && burpReport.flows.first?.pathShape == "/v1/orders/{redacted}" && burpReport.authHeaderNames.contains("authorization"), "LiveFlowIngestor ingests sanitized Burp XML request metadata")
+
+    t.check(try WampumCLICommand.parse(["correlate", "--sources", "sources.json", "--scope", "scope.json"]) == .correlate(sources: "sources.json", scope: "scope.json", output: nil), "WampumCLI parses correlate subcommands")
+    t.check(try WampumCLICommand.parse(["ingest-flows", "--format", "har", "--file", "flows.har", "--scope", "scope.json"]) == .ingestFlows(format: .har, input: "flows.har", scope: "scope.json", output: nil), "WampumCLI parses ingest-flows subcommands")
+    let sarifProbe = Data(#"{"$schema":"https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"Wampum"}},"results":[]}]}"#.utf8)
+    t.check(try SARIFVerifier.verify(sarifProbe).valid, "SARIFVerifier validates a SARIF 2.1.0 envelope")
+    t.check(WampumMCPToolCatalog.tools.contains { $0.name == "wampum_ingest_flows" } && WampumMCPToolCatalog.tools.contains { $0.name == "wampum_verify_bundle" }, "WampumMCP exposes flow-ingest and bundle-verification tools")
+} catch {
+    t.check(false, "Section 15 threw: \(error)")
 }
 
 print("WAMPUM UNIFIED VERIFICATION: \(t.passed) passed, \(t.failed) failed.")

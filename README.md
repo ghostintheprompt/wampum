@@ -28,6 +28,7 @@ Named after finding wampum in the mud and reeds near Kennedy Airport growing up.
 | **Sanitizing Importers & ARTEX** (`ArtexWorkflow`, `*Import`) | Scope-filtered, header/cookie/query-stripped ingestion (`32 MB` / `5,000`-record cap) for `nmap`, `ffuf`, `semgrep`, `gau`, `httpx`, `nuclei`, `katana`, `dalfox`, `caido`, and `mitmproxy`. Feeds `ArtexWorkflow`'s deduplicated Asset + 5-stage Intent graphs under `NoiseGovernor` budgets. |
 | **Access, Headers & Offline Audit** (`AuthContextMatrix`, `RequestReplayer`, `BolaSweep`) | Native **Access → Auth Context Matrix** sub-tab: refresh the active correlation graph, map BOLA identities by header name only, plan/execute the five-persona matrix, inspect `ProbeResponseAnalyzer` tiers, and hand a selected comparison to `RequestReplayer`/`BolaSweep`. Multi-role authorization differential planning across `unauthenticated`, `lowPrivilege`, `peerTenant`, `highPrivilege`, and `revokedSession` personas, with horizontal BOLA/IDOR, vertical BFLA, and broken-token-revocation comparisons. Credentials stay in memory-only handles or macOS Keychain accounts and are excluded from plan and receipt hashes. Also non-redirecting `BolaSweep` and `RequestReplayer` matrices (reusable headers in macOS Keychain via non-blocking `kSecUseAuthenticationUISkip`), temporal revocation rechecks, CNAME takeover triage, `JWTInspector`, `BundleExposureScanner`, `PassiveHTTPHeaderAuditor` (paste or scoped `GET` + `hostReceipt` pin), and a 1-click loopback `PlaytestLabServer`. |
 | **GraphQL & OOB Correlation** (`GraphQLAuditor`, `OOBSignalCorrelator`) | Offline introspection and raw query/mutation parsing for types, queries, mutations, subscriptions, sensitive fields, and deep/aliased selections. Emits five-persona POST probes and `AuthContextMatrix` plans with `AuthorizedScope`, redirect refusal, and zero credential values. Correlates payload-stripped Interactsh DNS/HTTP/SMTP callbacks to `LeadProbePlanner`/`PayloadMutator` canaries, promotes matches to `ProbeResponseAnalyzer.confirmedSignal`, and feeds `ExploitChainSynthesizer` plus `WAMPUM-EXPLOIT-CHAIN` SARIF. |
+| **Live Flow & Headless CLI** (`LiveFlowIngestor`, `WampumCLI`, `SARIFVerifier`, `AttestationBundleVerifier`) | Bounded HAR 1.2 and sanitized Caido/mitmproxy/Burp ingestion (`32 MB` / `5,000` records) inside `AuthorizedScope` and the engagement window. Extracts REST endpoints, path/query parameter names, authentication header names, and `/graphql` operations while discarding raw credential values, cookies, API keys, query values, and response bodies. Feeds `AttackPathCorrelation`, `GraphQLAuditor`, and five-persona `AuthContextMatrix` planning. `WampumCLI` exposes the same scope-gated offline workflows headlessly; `SARIFVerifier` validates SARIF 2.1.0 envelopes and `AttestationBundleVerifier` verifies `wampum-attestation/v1` bundles offline. |
 | **802.11 Wireless Capture** (`UTMControl`, `GuestReadiness`) | Manages Linux UTM guests (`utmctl` AppleEvents or `SSHRunner`), verifies USB `VID:PID` (`8812au`) and managed-mode recovery, enforces channel/BSSID RoE locks, and validates SHA-256 `.cap` manifests before pinning. |
 | **AI Probes & Red/Blue Swarm** (`AdversarialSwarm`, `AIRedTeam`) | Endpoint discovery, prompt-injection/RAG/agency boundary suites, and a disposable Swarm (preferring APFS copy-on-write arenas on `/Volumes/Linux/Wampum-Swarm`) running role-split local workers (`Surface Triage → Red Probe → Function-Scoped Blue Patch → Functional & Retest Oracles`) across live `CWE-639`, `CWE-347`, `CWE-22`, and `CWE-89` services. |
 | **Findings, Retest & Attestation** (`FindingReport`, `ExploitChainSynthesizer`, `EngagementAttestation`) | Native **Findings → Exploit Chain Synthesizer** card links correlation paths with confirmed auth/JWT/probe/OOB signals, shows ordered steps and scope status, and exposes a per-chain **Include in Report** toggle. In-app evidence-to-claim promotion, deterministic FIRST.org `CVSS v3.1`, 39-CWE OWASP Web 2021 / API 2023 / LLM 2025 mapping, scoped remediation retest pairing (`REMEDIATED_VERIFIED`), strict OASIS `SARIF 2.1.0` with partial fingerprints and embedded `hostReceipt` SHA-256 digests, sanitized Markdown/HTML narratives with curl reproductions, review-only multi-step exploit-chain proposals rendered in Markdown/HTML/SARIF, and `Ed25519` + RFC 6962 Merkle-signed archives. |
@@ -52,9 +53,9 @@ python3 path/to/wampum-engagement-<CASE>-<STAMP>/verify-bundle.py
 
 ## Native MCP Server (`WampumMCP`)
 
-`.build/release/WampumMCP` implements MCP `2025-03-26` over JSON-RPC 2.0 stdio with full JSON Schema `inputSchema` definitions and `CallToolResult` (`content` + `structuredContent` + `isError`) envelopes across 17 tools:
+`.build/release/WampumMCP` implements MCP `2025-03-26` over JSON-RPC 2.0 stdio with full JSON Schema `inputSchema` definitions and `CallToolResult` (`content` + `structuredContent` + `isError`) envelopes across 19 tools:
 
-`wampum_scope_check` · `wampum_audit_jwt` · `wampum_scan_bundle` · `wampum_audit_headers` · `wampum_calculate_cvss` · `wampum_finding_gate` · `wampum_triage_cname` · `wampum_artex_plan` · `wampum_plan_recon` · `wampum_import_report` · `wampum_correlate_scans` · `wampum_plan_lead_probes` · `wampum_mutate_probe` · `wampum_plan_auth_matrix` · `wampum_audit_graphql` · `wampum_correlate_oob` · `wampum_synthesize_chains`
+`wampum_scope_check` · `wampum_audit_jwt` · `wampum_scan_bundle` · `wampum_audit_headers` · `wampum_calculate_cvss` · `wampum_finding_gate` · `wampum_triage_cname` · `wampum_artex_plan` · `wampum_plan_recon` · `wampum_import_report` · `wampum_correlate_scans` · `wampum_plan_lead_probes` · `wampum_mutate_probe` · `wampum_plan_auth_matrix` · `wampum_audit_graphql` · `wampum_correlate_oob` · `wampum_synthesize_chains` · `wampum_ingest_flows` · `wampum_verify_bundle`
 
 Correlation bridge: `wampum_correlate_scans` ingests saved Nuclei, Nmap, ffuf, Katana, and HTTPX output into a normalized, scope-gated corpus and returns graph-chaining paths. `wampum_plan_lead_probes` converts high-priority LEADS (`chainedExposure`, `chainedAccessControl`, `parameterizedLiveSurface`) into scope-checked, redirect-refusing request and BOLA templates. Neither tool executes a probe, creates evidence, or promotes a finding; operator approval remains mandatory.
 
@@ -63,6 +64,10 @@ Authorization differential matrix: `wampum_plan_auth_matrix` turns correlated en
 GraphQL audit: `wampum_audit_graphql` parses operator-supplied introspection JSON and raw query/mutation traffic offline. It extracts types, root operations, subscriptions, sensitive fields, and deep/aliased selections; flags production introspection exposure and field-authorization review candidates; and emits review-only `RequestReplayer` plus five-persona `AuthContextMatrix` POST probes. Plans are `autoExecute=false`, `requiresOperatorApproval=true`, `createsEvidence=false`, `promotesFindings=false`, redirect-refusing, and contain header names only.
 
 OOB correlation: `wampum_correlate_oob` ingests bounded, payload-stripped `interactsh-client` JSONL and matches unique canary IDs to `LeadProbePlanner` or `PayloadMutator` probes inside `AuthorizedScope` and the engagement window. Confirmed DNS/HTTP/SMTP callbacks become `ProbeResponseAnalyzer.confirmedSignal` LEADS for blind SSRF (`CWE-918`), XXE, command injection, and template injection, then flow directly into `ExploitChainSynthesizer` and `WAMPUM-EXPLOIT-CHAIN` SARIF. Raw request/response payloads are discarded.
+
+Live flow ingestion: `wampum_ingest_flows` accepts bounded HAR 1.2, Caido, mitmproxy, or Burp exports inside `AuthorizedScope` and the engagement window. It extracts endpoint shapes, parameter names, authentication header names, and `/graphql` operations; raw credential values, cookies, API keys, query values, and response bodies are discarded. The report feeds `AttackPathCorrelation`, `GraphQLAuditor.audit(parsedOperations:)`, and five-persona `AuthContextMatrix` planning without executing a request.
+
+Bundle verification: `wampum_verify_bundle` reads a local `attestation.sig.json`, verifies the Ed25519 signature and canonical payload hash, recomputes the RFC 6962 Merkle root, and checks bundled report/evidence bytes. No network request is made.
 
 Exploit-chain synthesis: `wampum_synthesize_chains` links scope-gated correlation paths with redacted `AuthContextMatrix`, `JWTInspector`, `ProbeResponseAnalyzer`, and `OOBSignalCorrelator` signals into multi-step exploit-chain proposals. Every step is `AuthorizedScope`-checked; chains are `autoExecute=false`, `requiresOperatorApproval=true`, `createsEvidence=false`, and `promotesFindings=false`. The same proposals render into `FindingReport` Markdown/HTML and strict OASIS `SARIF 2.1.0` under the `WAMPUM-EXPLOIT-CHAIN` rule. Credential values are never accepted, and all signal text is redacted before hashing or rendering.
 
@@ -74,11 +79,11 @@ Mutation planning: `wampum_mutate_probe` exposes `PayloadMutator` for determinis
 
 ## Native SwiftUI Security Workflows
 
-The two newest panels are the operator-facing path from raw scan evidence to a reviewable chain:
+The newest panels form the operator-facing path from raw scan or proxy evidence to a reviewable chain:
 
 ```text
-Recon imports / scoped runs
-  -> ScanIngest (Nuclei, Nmap, ffuf, Katana, HTTPX)
+Recon imports / scoped runs / Live Flow Ingest (HAR, Caido, mitmproxy, Burp)
+  -> ScanIngest (Nuclei, Nmap, ffuf, Katana, HTTPX) / LiveFlowIngestor
   -> AttackPathCorrelation (assets, services, endpoints, parameters, low-severity findings)
   -> Access -> Auth Context Matrix (5 personas, scope-checked comparisons, ProbeResponseAnalyzer tiers)
   -> RequestReplayer / BolaSweep handoff (explicit operator approval)
@@ -87,17 +92,35 @@ Recon imports / scoped runs
   -> FindingReport / SARIF / signed engagement bundle
 ```
 
+- **Recon → Import & Leads → Live Flow Ingest** ingests bounded HAR 1.2 / Caido / mitmproxy / Burp exports inside `AuthorizedScope` and the engagement window, shows sanitized flows, GraphQL operations, and five persona hints, and can plan the auth matrix or synthesize chains without executing a request.
 - **Access → Auth Context Matrix** refreshes the active engagement graph from registered multi-tool output (falling back to sanitized ranked leads), maps existing Keychain-backed BOLA identities to `unauthenticated`, `lowPrivilege`, `peerTenant`, `highPrivilege`, and `revokedSession`, and shows only credential storage type and header names.
 - **Findings → Exploit Chain Synthesizer** runs `ExploitChainSynthesizer` over the active graph plus confirmed `AuthContextMatrix`, `JWTInspector`, and `ProbeResponseAnalyzer` signals. Chains remain `autoExecute=false`, `requiresOperatorApproval=true`, `createsEvidence=false`, and `promotesFindings=false`; only chains explicitly included by the operator enter reports and SARIF.
 
+## Headless CLI (`WampumCLI`)
+
+`WampumCLI` exposes the same offline, scope-gated engines for CI and terminal workflows. Every command writes sorted-key JSON to stdout or `--output`; no command executes a network request, creates evidence, or promotes a finding.
+
+```sh
+.build/release/WampumCLI correlate --sources sources.json --scope scope.json --output correlation.json
+.build/release/WampumCLI graphql-audit --endpoint https://api.example.test/graphql --introspection introspection.json --traffic traffic.jsonl --scope scope.json
+.build/release/WampumCLI oob-correlate --interactions interactsh.jsonl --probes probes.json --scope scope.json
+.build/release/WampumCLI auth-matrix --sources sources.json --scope scope.json --object-ids 1,2 --max-cells 256
+.build/release/WampumCLI synthesize-chains --sources sources.json --signals signals.json --scope scope.json
+.build/release/WampumCLI ingest-flows --format har --input flows.har --scope scope.json
+.build/release/WampumCLI verify-sarif --file report.sarif.json
+.build/release/WampumCLI verify-bundle --bundle path/to/wampum-engagement-CASE-STAMP
+```
+
+`--scope` accepts the same keys as the MCP scope object (`allowed_domains`, `allowed_cidrs`, `allowed_ports`, `excluded_paths`, `valid_from`, `valid_until`). `ingest-flows` accepts `har`, `caido`, `mitmproxy`, and `burp`; the engagement window is enforced from the scope or an optional flow window.
+
 ## Build, Verify & Run
 
-Requires macOS 14+, Swift 5.9+, and local Ollama. External recon/proxy/VM binaries are discovered on demand (`PATH`, `/opt/homebrew/bin`, `~/.local/bin`, or custom tools directory) without auto-installing packages. `scripts/build-app.sh` builds all seven targets (`Wampum`, `WampumController`, `WampumIntegrity`, `WampumDocument`, `WampumQuality`, `WampumMCP`, `WampumVerify`) and signs `build/Wampum.app`:
+Requires macOS 14+, Swift 5.9+, and local Ollama. External recon/proxy/VM binaries are discovered on demand (`PATH`, `/opt/homebrew/bin`, `~/.local/bin`, or custom tools directory) without auto-installing packages. `scripts/build-app.sh` builds all eight targets (`Wampum`, `WampumController`, `WampumIntegrity`, `WampumDocument`, `WampumQuality`, `WampumMCP`, `WampumVerify`, `WampumCLI`) and signs `build/Wampum.app`:
 
 ```sh
 scripts/build-app.sh
 codesign --verify --deep --strict build/Wampum.app
-.build/release/WampumVerify                        # WAMPUM UNIFIED VERIFICATION: 212 passed, 0 failed
+.build/release/WampumVerify                        # WAMPUM UNIFIED VERIFICATION: 224 passed, 0 failed
 python3 -m unittest discover -s scripts            # 37-test Python sandbox-exec/oracle suite; 0 failures
 open build/Wampum.app
 ```

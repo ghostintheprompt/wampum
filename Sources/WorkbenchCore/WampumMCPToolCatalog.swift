@@ -168,6 +168,23 @@ public enum WampumMCPToolCatalog {
             ], required: ["interactions", "probes"], includeScope: true)
         ),
         MCPTool(
+            name: "wampum_ingest_flows",
+            description: "Ingest bounded HAR 1.2, Caido, mitmproxy, or Burp flow exports inside AuthorizedScope and the engagement window. Extracts REST endpoints, parameter shapes, authentication header names, and /graphql operations. Raw payloads are stripped: credential values, cookies, API keys, query values, and response bodies are discarded. Read-only: autoExecute=false, requiresOperatorApproval=true, createsEvidence=false, promotesFindings=false.",
+            inputSchema: schema([
+                "format": enumeration(["har", "caido", "mitmproxy", "burp"], "Flow export format."),
+                "content": string("Raw HAR/JSON/JSONL/Burp XML export text; raw payloads are stripped on import."),
+                "window_start": string("Optional ISO-8601 flow window start; defaults to scope valid_from."),
+                "window_end": string("Optional ISO-8601 flow window end; defaults to scope valid_until.")
+            ], required: ["format", "content"], includeScope: true)
+        ),
+        MCPTool(
+            name: "wampum_verify_bundle",
+            description: "Verify a local wampum-attestation/v1 bundle offline: Ed25519 signature, canonical payload hash, RFC 6962 Merkle root, report digests, and bundled evidence bytes. Read-only; no network request is made.",
+            inputSchema: schema([
+                "bundle_path": string("Path to the bundle directory containing attestation.sig.json.")
+            ], required: ["bundle_path"])
+        ),
+        MCPTool(
             name: "wampum_synthesize_chains",
             description: "Synthesize multi-step exploit-chain proposals from scope-gated correlation paths and redacted signals produced by AuthContextMatrix, JWTInspector, and ProbeResponseAnalyzer. Read-only: autoExecute=false, requiresOperatorApproval=true, createsEvidence=false, promotesFindings=false. Every step is AuthorizedScope-checked; credential values are never accepted.",
             inputSchema: schema([
