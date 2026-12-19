@@ -118,6 +118,15 @@ public enum WampumMCPToolCatalog {
                 "json_body": string("Optional JSON object or array template; sensitive values are redacted."),
                 "max_mutations": integer("Maximum mutations to return (default 32, capped at 64).")
             ], required: ["url_template"], includeScope: true)
+        ),
+        MCPTool(
+            name: "wampum_plan_auth_matrix",
+            description: "Plan a multi-role authorization differential matrix across unauthenticated, lowPrivilege, peerTenant, highPrivilege, and revokedSession personas. Read-only planning/analysis: autoExecute=false, requiresOperatorApproval=true, createsEvidence=false, promotesFindings=false. Credential values are never accepted; only header names and memory-only/Keychain handles are used, and AuthorizedScope plus redirect refusal are enforced.",
+            inputSchema: schema([
+                "sources": scanSourcesSchema(),
+                "object_ids": array(of: string("Object identifier to test across peer tenants."), description: "Optional object IDs for horizontal BOLA/IDOR comparisons (default 1,2)."),
+                "max_cells": integer("Maximum role/object cells to plan (default 256, capped at 512).")
+            ], required: ["sources"], includeScope: true)
         )
     ]
 
