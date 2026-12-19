@@ -26,10 +26,10 @@ Named after finding wampum in the mud and reeds near Kennedy Airport growing up.
 | **Controlled Browser & Lease** (`BrowserModel`, `WampumController`) | Isolated Chrome bridge over JSON-RPC stdio (`@playwright/mcp`, service workers & downloads disabled, personal profile untouched) with `AuthorizedScope` checks and single-action approval. Optional 15-minute external MCP lease (`20` proposals, `120` RPCs, `256 KB` cap). |
 | **Scoped Recon & Proxies** (`ReconControl`, `ProxychainsControl`) | Frozen-`argv` runners for `nmap`, `ffuf`, `subfinder`, `gau`, `httpx` (Mach-O vs. Python wrapper detection), `katana`, `nuclei` (`CorporaCatalog` template safety audit + `-ni`), `dalfox`, `sqlmap` (`--risk=1 --level<=2`), `docker`, loopback `Caido` / `mitmdump` / `Burp`, and payload-stripped `interactsh-client`. Blocks target-list, redirect, output-path, and NSE/code/shell flags; redacts auth tokens prior to hashing; optional `proxychains4` (`strict_chain` + `proxy_dns`). |
 | **Sanitizing Importers & ARTEX** (`ArtexWorkflow`, `*Import`) | Scope-filtered, header/cookie/query-stripped ingestion (`32 MB` / `5,000`-record cap) for `nmap`, `ffuf`, `semgrep`, `gau`, `httpx`, `nuclei`, `katana`, `dalfox`, `caido`, and `mitmproxy`. Feeds `ArtexWorkflow`'s deduplicated Asset + 5-stage Intent graphs under `NoiseGovernor` budgets. |
-| **Access, Headers & Offline Audit** (`AuthContextMatrix`, `RequestReplayer`, `BolaSweep`) | Multi-role authorization differential planning across `unauthenticated`, `lowPrivilege`, `peerTenant`, `highPrivilege`, and `revokedSession` personas, with horizontal BOLA/IDOR, vertical BFLA, and broken-token-revocation comparisons. Credentials stay in memory-only handles or macOS Keychain accounts and are excluded from plan and receipt hashes. Also non-redirecting `BolaSweep` and `RequestReplayer` matrices (reusable headers in macOS Keychain via non-blocking `kSecUseAuthenticationUISkip`), temporal revocation rechecks, CNAME takeover triage, `JWTInspector`, `BundleExposureScanner`, `PassiveHTTPHeaderAuditor` (paste or scoped `GET` + `hostReceipt` pin), and a 1-click loopback `PlaytestLabServer`. |
+| **Access, Headers & Offline Audit** (`AuthContextMatrix`, `RequestReplayer`, `BolaSweep`) | Native **Access → Auth Context Matrix** sub-tab: refresh the active correlation graph, map BOLA identities by header name only, plan/execute the five-persona matrix, inspect `ProbeResponseAnalyzer` tiers, and hand a selected comparison to `RequestReplayer`/`BolaSweep`. Multi-role authorization differential planning across `unauthenticated`, `lowPrivilege`, `peerTenant`, `highPrivilege`, and `revokedSession` personas, with horizontal BOLA/IDOR, vertical BFLA, and broken-token-revocation comparisons. Credentials stay in memory-only handles or macOS Keychain accounts and are excluded from plan and receipt hashes. Also non-redirecting `BolaSweep` and `RequestReplayer` matrices (reusable headers in macOS Keychain via non-blocking `kSecUseAuthenticationUISkip`), temporal revocation rechecks, CNAME takeover triage, `JWTInspector`, `BundleExposureScanner`, `PassiveHTTPHeaderAuditor` (paste or scoped `GET` + `hostReceipt` pin), and a 1-click loopback `PlaytestLabServer`. |
 | **802.11 Wireless Capture** (`UTMControl`, `GuestReadiness`) | Manages Linux UTM guests (`utmctl` AppleEvents or `SSHRunner`), verifies USB `VID:PID` (`8812au`) and managed-mode recovery, enforces channel/BSSID RoE locks, and validates SHA-256 `.cap` manifests before pinning. |
 | **AI Probes & Red/Blue Swarm** (`AdversarialSwarm`, `AIRedTeam`) | Endpoint discovery, prompt-injection/RAG/agency boundary suites, and a disposable Swarm (preferring APFS copy-on-write arenas on `/Volumes/Linux/Wampum-Swarm`) running role-split local workers (`Surface Triage → Red Probe → Function-Scoped Blue Patch → Functional & Retest Oracles`) across live `CWE-639`, `CWE-347`, `CWE-22`, and `CWE-89` services. |
-| **Findings, Retest & Attestation** (`FindingReport`, `ExploitChainSynthesizer`, `EngagementAttestation`) | In-app evidence-to-claim promotion, deterministic FIRST.org `CVSS v3.1`, 39-CWE OWASP Web 2021 / API 2023 / LLM 2025 mapping, scoped remediation retest pairing (`REMEDIATED_VERIFIED`), strict OASIS `SARIF 2.1.0` with partial fingerprints and embedded `hostReceipt` SHA-256 digests, sanitized Markdown/HTML narratives with curl reproductions, review-only multi-step exploit-chain proposals rendered in Markdown/HTML/SARIF, and `Ed25519` + RFC 6962 Merkle-signed archives. |
+| **Findings, Retest & Attestation** (`FindingReport`, `ExploitChainSynthesizer`, `EngagementAttestation`) | Native **Findings → Exploit Chain Synthesizer** card links correlation paths with confirmed auth/JWT/probe signals, shows ordered steps and scope status, and exposes a per-chain **Include in Report** toggle. In-app evidence-to-claim promotion, deterministic FIRST.org `CVSS v3.1`, 39-CWE OWASP Web 2021 / API 2023 / LLM 2025 mapping, scoped remediation retest pairing (`REMEDIATED_VERIFIED`), strict OASIS `SARIF 2.1.0` with partial fingerprints and embedded `hostReceipt` SHA-256 digests, sanitized Markdown/HTML narratives with curl reproductions, review-only multi-step exploit-chain proposals rendered in Markdown/HTML/SARIF, and `Ed25519` + RFC 6962 Merkle-signed archives. |
 
 ---
 
@@ -67,6 +67,24 @@ Mutation planning: `wampum_mutate_probe` exposes `PayloadMutator` for determinis
 
 ---
 
+## Native SwiftUI Security Workflows
+
+The two newest panels are the operator-facing path from raw scan evidence to a reviewable chain:
+
+```text
+Recon imports / scoped runs
+  -> ScanIngest (Nuclei, Nmap, ffuf, Katana, HTTPX)
+  -> AttackPathCorrelation (assets, services, endpoints, parameters, low-severity findings)
+  -> Access -> Auth Context Matrix (5 personas, scope-checked comparisons, ProbeResponseAnalyzer tiers)
+  -> RequestReplayer / BolaSweep handoff (explicit operator approval)
+  -> Findings -> Exploit Chain Synthesizer (ordered steps, scope status, redacted receipt)
+  -> per-chain Include in Report toggle
+  -> FindingReport / SARIF / signed engagement bundle
+```
+
+- **Access → Auth Context Matrix** refreshes the active engagement graph from registered multi-tool output (falling back to sanitized ranked leads), maps existing Keychain-backed BOLA identities to `unauthenticated`, `lowPrivilege`, `peerTenant`, `highPrivilege`, and `revokedSession`, and shows only credential storage type and header names.
+- **Findings → Exploit Chain Synthesizer** runs `ExploitChainSynthesizer` over the active graph plus confirmed `AuthContextMatrix`, `JWTInspector`, and `ProbeResponseAnalyzer` signals. Chains remain `autoExecute=false`, `requiresOperatorApproval=true`, `createsEvidence=false`, and `promotesFindings=false`; only chains explicitly included by the operator enter reports and SARIF.
+
 ## Build, Verify & Run
 
 Requires macOS 14+, Swift 5.9+, and local Ollama. External recon/proxy/VM binaries are discovered on demand (`PATH`, `/opt/homebrew/bin`, `~/.local/bin`, or custom tools directory) without auto-installing packages. `scripts/build-app.sh` builds all seven targets (`Wampum`, `WampumController`, `WampumIntegrity`, `WampumDocument`, `WampumQuality`, `WampumMCP`, `WampumVerify`) and signs `build/Wampum.app`:
@@ -74,8 +92,8 @@ Requires macOS 14+, Swift 5.9+, and local Ollama. External recon/proxy/VM binari
 ```sh
 scripts/build-app.sh
 codesign --verify --deep --strict build/Wampum.app
-.build/release/WampumVerify                        # core, MCP, correlation, attestation, swarm & loopback suite
-python3 -m unittest discover -s scripts            # 37-test sandbox-exec worker & independent oracle suite
+.build/release/WampumVerify                        # WAMPUM UNIFIED VERIFICATION: 197 passed, 0 failed
+python3 -m unittest discover -s scripts            # 37-test Python sandbox-exec/oracle suite; 0 failures
 open build/Wampum.app
 ```
 
@@ -95,3 +113,5 @@ scripts/build-app.sh
 - **Keychain & Memory:** Reusable sweep credentials and the `Ed25519` attestation key live in macOS Keychain scoped to the state directory and engagement profile; Caido/Burp tokens remain memory-only per process.
 
 Status and release records: [`STATUS.md`](STATUS.md) · [`PUNCHLIST.md`](PUNCHLIST.md) · [`RELEASE_EVIDENCE.md`](RELEASE_EVIDENCE.md).
+
+Operator guide: [`docs/operator-guide.md`](docs/operator-guide.md).

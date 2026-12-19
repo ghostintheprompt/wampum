@@ -1,4 +1,48 @@
-# v0.1.1 verification
+# Wampum release evidence
+
+## Current main — December 18, 2026
+
+Reference verification for the current `main` branch. The authoritative release record is the unified verifier plus the Python sandbox-exec oracle suite.
+
+| Scope | Result |
+|---|---|
+| `WampumVerify` unified verification | **WAMPUM UNIFIED VERIFICATION: 197 passed, 0 failed** |
+| Python sandbox-exec worker / independent oracle | **37-test suite, 0 failures** (`python3 -m unittest discover -s scripts`; 16 macOS-only `sandbox-exec` checks skip on Linux and execute on the macOS reference machine) |
+| Swift binary targets | **7 executables**: `Wampum`, `WampumController`, `WampumIntegrity`, `WampumDocument`, `WampumQuality`, `WampumMCP`, `WampumVerify` |
+| Native MCP catalog | **15 tools**, `wampum_scope_check` through `wampum_synthesize_chains` |
+| Native SwiftUI release surface | Access → **Auth Context Matrix**; Findings → **Exploit Chain Synthesizer** with per-chain Include in Report toggles |
+| Source hygiene | `git diff --check` clean; no legacy harness identifiers |
+
+### Verified subsystems
+
+| Module | Coverage |
+|---|---|
+| `ScanIngest` | Offline, scope-gated, fail-closed normalization of saved Nuclei, Nmap, ffuf, Katana, and HTTPX output into assets, services, endpoints, parameters, and findings. |
+| `AttackPathCorrelation` | Graph-chaining rules that link assets, open ports, live origins, discovered/gated paths, parameters, and low/info findings into review-only LEADS. |
+| `LeadProbePlanner` | Scope-checked, redirect-refusing `RequestReplayer` and `BolaSweep` templates from high-priority correlation LEADS; planning only. |
+| `ProbeResponseAnalyzer` | Offline baseline-vs-mutated response classification into `confirmedSignal`, `ambiguous`, or `noise`; no evidence writes. |
+| `PayloadMutator` | Deterministic URL/Unicode/header/JSON/path mutation planning with `AuthorizedScope` re-checks and redacted values. |
+| `AuthContextMatrix` | Five-persona BOLA/IDOR, BFLA, and broken-revocation planning; memory-only/Keychain credential handles; operator-approved execution. |
+| `ExploitChainSynthesizer` | Review-only multi-step chains from correlation paths plus redacted auth/JWT/probe signals; every step scope-checked. |
+| `FindingReport` / `SARIFExporter` | Operator-included chain rendering, CWE/OWASP/CVSS mapping, `WAMPUM-EXPLOIT-CHAIN` SARIF rule, and signed bundle propagation. |
+
+### Native SwiftUI workflows
+
+- **Access → Auth Context Matrix:** refresh the active engagement graph, map existing Keychain-backed BOLA identities by header name only, plan and run the five-persona matrix, inspect `ProbeResponseAnalyzer` tiers, and load a comparison into `RequestReplayer` or `BolaSweep`.
+- **Findings → Exploit Chain Synthesizer:** synthesize chains from the active graph and confirmed auth/JWT/probe signals, inspect ordered steps and scope status, toggle **Include in Report** per chain, and export only the included review-only chains.
+
+### Reproduce
+
+```sh
+scripts/build-app.sh
+codesign --verify --deep --strict build/Wampum.app
+.build/release/WampumVerify
+python3 -m unittest discover -s scripts
+```
+
+## Historical — v0.1.1 verification
+
+> Historical snapshot only. The counts below are preserved from the v0.1.1 source cut and do not describe current `main`; use the December 18, 2026 section above for current release evidence.
 
 October 26, 2026. Public source assembled from local development commit 3f77f51, excluding private handoffs/history, runtime state and machine-specific client configurations. This public repository starts from a reviewed snapshot. Local checkpoint IDs in README refer to the development record, not commits available in this release history.
 
@@ -8,7 +52,7 @@ Reference machine: Apple M4 Mac mini, 16 GB unified memory, macOS 26.6.2, Apple 
 |---|---|
 | Isolated source default suite |93 executed, 86 passed, 7 explicit skips, 0 failures|
 | Same source with local-model/browser/controller flags |93 executed, 90 passed, 3 explicit skips, 0 failures|
-| Fresh release app build |Passed; all 3 executables bundled|
+| Fresh release app build (historical 0.1.1) |Passed; all 3 executables bundled in that snapshot; current main ships 7 executables|
 | App signature verification |Ad-hoc signature verified; no notarization or public binary installer|
 | Source privacy selection |No private history/handoff, live state, machine-specific MCP configuration or private case material included|
 
