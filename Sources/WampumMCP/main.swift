@@ -294,6 +294,26 @@ while let line = readLine() {
                     "plan": try jsonObject(plan)
                 ]
 
+            case "wampum_plan_auth_matrix":
+                let scope = makeScope(from: args)
+                try scope.validate()
+                let sources = try scanSources(from: args)
+                let corpus = try ScanIngest.corpus(from: sources, scope: scope)
+                let graph = AttackPathCorrelation.correlate(corpus).graph
+                let roles = try AuthContextMatrix.RolePersona.standard()
+                let plan = try AuthContextMatrix.plan(
+                    graph: graph,
+                    roles: roles,
+                    scope: scope,
+                    objectIDs: (args["object_ids"] as? [String]) ?? ["1", "2"],
+                    maxCells: (args["max_cells"] as? Int) ?? 256
+                )
+                resultPayload = [
+                    "ok": true,
+                    "source_count": sources.count,
+                    "plan": try jsonObject(plan)
+                ]
+
             default:
                 throw WorkbenchError.invalid("Unknown MCP tool: \(name)")
             }

@@ -945,6 +945,78 @@ do {
     t.check(false, "Section 9d threw: \(error)")
 }
 
+// 9e. Multi-role authorization differential matrix (planning and redaction)
+do {
+    let matrixScope = AuthorizedScope(["api.client.test"], allowedPorts: [8443])
+    let target = try AuthContextMatrix.Target(
+        urlTemplate: "https://api.client.test:8443/api/v2/orders/{id}",
+        objectIDs: ["1", "2"]
+    )
+    let roles = try AuthContextMatrix.RolePersona.standard(credentials: [
+        .lowPrivilege: ["Authorization": "Bearer TOPSECRET-LOW"],
+        .peerTenant: ["Authorization": "Bearer TOPSECRET-PEER"],
+        .highPrivilege: ["Authorization": "Bearer TOPSECRET-HIGH"],
+        .revokedSession: ["Authorization": "Bearer TOPSECRET-REVOKED"]
+    ])
+    let matrix = try AuthContextMatrix.plan(targets: [target], roles: roles, scope: matrixScope)
+    t.check(
+        !matrix.autoExecute && matrix.requiresOperatorApproval &&
+        !matrix.createsEvidence && !matrix.promotesFindings && matrix.redirectPolicy == "refuse",
+        "AuthContextMatrix plan is lead-only, approval-gated, and refuses redirects"
+    )
+    t.check(
+        matrix.roles.count == 5 && matrix.cells.count == 10 && !matrix.comparisons.isEmpty,
+        "AuthContextMatrix plans every persona and object differential"
+    )
+    t.check(
+        Set(matrix.comparisons.map(\.kind)).contains(.horizontalPrivilegeEscalation) &&
+        Set(matrix.comparisons.map(\.kind)).contains(.verticalPrivilegeEscalation) &&
+        Set(matrix.comparisons.map(\.kind)).contains(.brokenTokenRevocation),
+        "AuthContextMatrix derives horizontal, vertical, and revocation comparisons"
+    )
+    let matrixJSON = (try? JSONEncoder().encode(matrix)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    t.check(
+        !matrixJSON.contains("TOPSECRET") && matrixJSON.contains("Authorization"),
+        "AuthContextMatrix plan never contains credential values"
+    )
+    t.check(matrix.manifestSHA256.count == 64 && (try matrix.receiptSHA256()).count == 64, "AuthContextMatrix receipts are credential-free SHA-256")
+    t.checkThrows(
+        try AuthContextMatrix.plan(
+            targets: [try AuthContextMatrix.Target(urlTemplate: "https://other.test/orders/{id}", objectIDs: ["1"])],
+            roles: roles,
+            scope: matrixScope
+        ),
+        "AuthContextMatrix planning fails closed outside AuthorizedScope"
+    )
+    t.checkThrows(
+        try runAsync {
+            try await AuthContextMatrix.execute(
+                plan: matrix,
+                roles: roles,
+                scope: matrixScope,
+                operatorApproved: false
+            )
+        },
+        "AuthContextMatrix execution requires explicit operator approval"
+    )
+
+    let authTool = WampumMCPToolCatalog.tools.first { $0.name == "wampum_plan_auth_matrix" }
+    t.check(authTool != nil, "WampumMCP exposes wampum_plan_auth_matrix")
+    if let authTool {
+        let toolJSON = (try? JSONEncoder().encode(authTool)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        t.check(
+            authTool.description?.contains("autoExecute=false") == true &&
+            authTool.description?.contains("requiresOperatorApproval=true") == true &&
+            authTool.description?.contains("createsEvidence=false") == true &&
+            authTool.description?.contains("promotesFindings=false") == true &&
+            toolJSON.contains("\"sources\"") && toolJSON.contains("\"object_ids\""),
+            "AuthContextMatrix MCP tool is planning-only, source-driven, and scope-gated"
+        )
+    }
+} catch {
+    t.check(false, "Section 9e threw: \(error)")
+}
+
 // 10. Live Loopback Authenticated HTTP Workflows (RequestReplayer, Identity Matrix, BOLA Sweep, Temporal Recheck, Redirect Refusal, Unknown Transport Outcome)
 do {
     let lab = PlaytestLabServer()
@@ -1005,12 +1077,66 @@ do {
     ])
     t.check(bolaSignal.strongHits.count == 1 && bolaSignal.strongHits[0].objectID == "101", "BolaSweep grades object 101 cross-tenant read as strong hit")
 
+    // Multi-role authorization matrix against the live lab: horizontal tenant split,
+    // vertical function split, and revoked-session behavior before and after the patch.
+    let matrixTarget = try AuthContextMatrix.Target(
+        urlTemplate: "http://127.0.0.1:\(port)/api/v1/invoices/{id}",
+        objectIDs: ["101"],
+        allowedRoles: [.lowPrivilege, .peerTenant, .highPrivilege],
+        ownership: [
+            AuthContextMatrix.Role.lowPrivilege.rawValue: ["101"],
+            AuthContextMatrix.Role.peerTenant.rawValue: [],
+            AuthContextMatrix.Role.highPrivilege.rawValue: ["101"]
+        ]
+    )
+    let matrixRoles = try AuthContextMatrix.RolePersona.standard(credentials: [
+        .lowPrivilege: ["X-Api-User": "tenant-a"],
+        .peerTenant: ["X-Api-User": "tenant-b"],
+        .highPrivilege: ["X-Api-User": "tenant-a"],
+        .revokedSession: ["X-Api-User": "tenant-b"]
+    ])
+    let liveMatrix = try AuthContextMatrix.plan(targets: [matrixTarget], roles: matrixRoles, scope: scope)
+    let liveExecution = try runAsync {
+        try await AuthContextMatrix.execute(
+            plan: liveMatrix,
+            roles: matrixRoles,
+            scope: scope,
+            operatorApproved: true,
+            guardrail: netGuard
+        )
+    }
+    let liveAnalysis = try AuthContextMatrix.analyze(plan: liveMatrix, execution: liveExecution)
+    t.check(
+        liveAnalysis.confirmedSignals.contains { $0.kind == .horizontalPrivilegeEscalation && $0.objectID == "101" },
+        "AuthContextMatrix confirms the live cross-tenant horizontal differential"
+    )
+    t.check(
+        liveAnalysis.confirmedSignals.contains { $0.kind == .brokenTokenRevocation && $0.objectID == "101" },
+        "AuthContextMatrix confirms the live broken-session revocation differential before the patch"
+    )
+
     // Temporal Authorization-Persistence Check: patch applied -> attacker now receives 403
     lab.bolaPatched = true
     let rAfterPatch = try runAsync {
         try await replayer.send(method: "GET", url: invoiceURL, identity: .init(label: "attacker", authorized: false, headers: ["X-Api-User": "tenant-b"]), scope: scope)
     }
     t.check(rAfterPatch.status == 403, "After patch/revocation, cross-tenant replay is denied with HTTP 403")
+
+    let patchedExecution = try runAsync {
+        try await AuthContextMatrix.execute(
+            plan: liveMatrix,
+            roles: matrixRoles,
+            scope: scope,
+            operatorApproved: true,
+            guardrail: netGuard
+        )
+    }
+    let patchedAnalysis = try AuthContextMatrix.analyze(plan: liveMatrix, execution: patchedExecution)
+    t.check(
+        patchedAnalysis.signals.contains { $0.kind == .horizontalPrivilegeEscalation && $0.tier == .noise } &&
+        patchedAnalysis.signals.contains { $0.kind == .brokenTokenRevocation && $0.tier == .noise },
+        "AuthContextMatrix demotes patched cross-tenant and revoked-session differentials to noise"
+    )
 
     // Redirect Refusal Check: 302 to closed port 9 returns 302 directly without following
     let rRedir = try runAsync {
